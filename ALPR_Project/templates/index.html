@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+    <title>ALPR | Smart Entrance System</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+
+        <div class="brand">
+            <h2>ALPR SYSTEM</h2>
+            <p>Smart Entrance Management</p>
+        </div>
+
+        <div class="nav-label">MAIN MENU</div>
+
+        <nav>
+
+            <button class="nav-item active" data-page="dashboard">
+                Dashboard
+            </button>
+
+            <button class="nav-item" data-page="scanner">
+                <svg class="phone-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M3 12h18"/>
+                </svg>
+                Camera Scanner
+            </button>
+
+            <button class="nav-item" data-page="upload">
+                <svg class="phone-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/>
+                </svg>
+                Image Upload
+            </button>
+
+            <div class="nav-label">IMAGE PROCESSING</div>
+
+            <button class="nav-item" data-page="automatic">
+                Automatic Processing
+            </button>
+
+            <button class="nav-item" data-page="manual">
+                Manual Processing
+            </button>
+
+            <div class="nav-label">MANAGEMENT</div>
+
+            <button class="nav-item" data-page="database">
+                Vehicle Database
+            </button>
+
+            <button class="nav-item" data-page="history">
+                Recognition History
+            </button>
+
+            <button class="nav-item" data-page="evaluation">
+                Evaluation
+            </button>
+
+        </nav>
+
+        <div class="sidebar-footer">
+            BCM2013 Digital Image Processing
+        </div>
+
+    </aside>
+
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+
+        <header class="topbar">
+
+            <div>
+                <h2 id="page-title">Dashboard</h2>
+                <p>Automatic License Plate Recognition</p>
+            </div>
+
+            <div class="system-status">
+                <span class="status-dot"></span>
+                Server Online
+            </div>
+
+        </header>
+
+
+        <!-- DASHBOARD -->
+        <section id="dashboard" class="page">
+
+            <div class="welcome-card">
+
+                <h1>Smart Entrance System</h1>
+
+                <p>
+                    Vehicle license plate detection, image processing
+                    and automatic recognition.
+                </p>
+
+                <button class="primary-button"
+                        data-target="upload">
+                    Upload Vehicle Image
+                </button>
+
+                <button class="secondary-button"
+                        data-target="scanner">
+                    Open Scanner
+                </button>
+
+            </div>
+
+
+            <h2 class="section-title">System Modules</h2>
+
+            <div class="card-grid">
+
+                <div class="card">
+                    <div class="module-number">01</div>
+                    <h3>Image Enhancement</h3>
+                    <p>Noise reduction and image sharpening.</p>
+                    <span class="badge ready">Backend Implemented</span>
+                </div>
+
+                <div class="card">
+                    <div class="module-number">02</div>
+                    <h3>Colour Image Processing</h3>
+                    <p>HSV colour processing and histogram equalization.</p>
+                    <span class="badge ready">Backend Implemented</span>
+                </div>
+
+                <div class="card">
+                    <div class="module-number">03</div>
+                    <h3>Image Segmentation</h3>
+                    <p>Plate localization, thresholding and character segmentation.</p>
+                    <span class="badge ready">Backend Implemented</span>
+                </div>
+
+                <div class="card">
+                    <div class="module-number">04</div>
+                    <h3>Feature Extraction</h3>
+                    <p>Extraction of character features for recognition.</p>
+                    <span class="badge pending">Pending Integration</span>
+                </div>
+
+                <div class="card">
+                    <div class="module-number">05</div>
+                    <h3>Pattern Recognition</h3>
+                    <p>Character classification and license plate recognition.</p>
+                    <span class="badge pending">Pending Integration</span>
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- CAMERA SCANNER -->
+        <section id="scanner" class="page" hidden>
+
+            <div class="phone-scan">
+                <div class="scan-heading">
+                    <h2>Live scan</h2>
+                    <button id="scan-toggle" type="button" class="outline-button">Stop camera</button>
+                </div>
+                <div class="scan-view">
+                    <video id="scan-video" muted autoplay playsinline aria-label="Rear camera preview"></video>
+                    <div class="scan-guide" aria-hidden="true"></div>
+                    <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+                        <polygon id="scan-box" points="" vector-effect="non-scaling-stroke"/>
+                    </svg>
+                </div>
+                <p id="scan-status" role="status" aria-live="polite"></p>
+                <div id="scan-result" hidden>
+                    <div class="scan-heading">
+                        <h3>Plate candidate</h3>
+                        <span id="scan-time"></span>
+                    </div>
+                    <div class="scan-images">
+                        <figure>
+                            <img id="scan-plate" alt="Detected plate crop">
+                            <figcaption>Plate crop</figcaption>
+                        </figure>
+                        <figure>
+                            <img id="scan-binary" alt="Binary plate">
+                            <figcaption>Binary image</figcaption>
+                        </figure>
+                    </div>
+                    <h3 id="scan-count"></h3>
+                    <div id="scan-characters"></div>
+                    <p class="scan-note">Character recognition is pending.</p>
+                </div>
+                <p class="scan-note">Center the plate inside the guide. While scanning, preview frames
+                    go to this ALPR server for processing and are not saved.</p>
+            </div>
+
+            <div class="content-panel">
+                <h2>Camera Scanner</h2>
+                <p>Capture a vehicle image using your camera.</p>
+
+                <div class="placeholder">
+                    Camera Preview
+                </div>
+            </div>
+
+        </section>
+
+
+        <!-- IMAGE UPLOAD -->
+        <section id="upload" class="page" hidden>
+
+            <div class="content-panel">
+
+                <h2>Image Upload</h2>
+
+                <p>Select a vehicle image for license plate processing.</p>
+
+                <div class="upload-zone" id="upload-zone">
+
+                    <div class="upload-icon">↑</div>
+
+                    <h3>Upload Vehicle Image</h3>
+
+                    <p class="drop-hint">Drag and drop an image here or browse files.</p>
+
+                    <input type="file"
+                        id="image-input"
+                        accept=".jpg,.jpeg,.png,.bmp"
+                        hidden>
+
+                    <button class="action-button" id="browse-button">
+                        Browse Files
+                    </button>
+
+                    <div class="file-format">
+                        <span class="desktop-format">Supported formats: JPG, JPEG, PNG, BMP</span>
+                        <span class="phone-format">Choose a photo up to 20 MB. HEIC and WebP require browser support.</span>
+                    </div>
+
+                </div>
+
+                <p id="upload-error" class="error-message" hidden></p>
+
+                <!-- IMAGE PREVIEW -->
+
+                <div id="preview-container" hidden>
+
+                    <h3 class="preview-title">Original Vehicle Image</h3>
+
+                    <div class="image-preview">
+
+                        <img id="uploaded-image"
+                            alt="Uploaded vehicle image">
+
+                    </div>
+
+                    <div class="image-information">
+
+                        <div>
+                            <strong>File Name</strong>
+                            <span id="image-name">—</span>
+                        </div>
+
+                        <div>
+                            <strong>Resolution</strong>
+                            <span id="image-resolution">—</span>
+                        </div>
+
+                        <div>
+                            <strong>File Size</strong>
+                            <span id="image-size">—</span>
+                        </div>
+
+                        <div>
+                            <strong>Format</strong>
+                            <span id="image-format">—</span>
+                        </div>
+
+                    </div>
+
+                    <div class="upload-actions">
+
+                        <button class="action-button"
+                                data-target="automatic">
+                            Automatic Processing
+                        </button>
+
+                        <button class="outline-button"
+                                data-target="manual">
+                            Manual Processing
+                        </button>
+
+                        <button class="danger-button"
+                                id="remove-image">
+                            Remove Image
+                        </button>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </section>
+    
+        <!-- AUTOMATIC PROCESSING -->
+        <section id="automatic" class="page" hidden>
+
+            <div class="content-panel">
+
+                <h2>Automatic License Plate Processing</h2>
+
+                <p>
+                    Automatically search image processing parameters,
+                    locate potential license plates and segment characters.
+                </p>
+
+                <div class="processing-toolbar">
+
+                    <div>
+                        <span class="small-label">SELECTED IMAGE</span>
+
+                        <strong id="processing-image-name">
+                            No image selected
+                        </strong>
+                    </div>
+
+                    <div class="processing-buttons">
+
+                        <button class="outline-button"
+                                data-target="upload">
+                            Change Image
+                        </button>
+
+                        <button class="action-button"
+                                id="run-preprocessing"
+                                disabled>
+                            Run Automatic Processing
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <div id="processing-status"
+                    class="processing-status"
+                    role="status"
+                    hidden>
+                </div>
+
+            </div>
+
+
+            <!-- AUTOMATIC RESULTS -->
+
+            <div id="preprocessing-results" hidden>
+
+                <h2 class="section-title results-heading">
+                    Processing Summary
+                </h2>
+
+                <div class="automatic-summary">
+
+                    <div class="card">
+                        <span class="small-label">DETECTION STATUS</span>
+                        <h3 id="auto-detection-status">—</h3>
+                    </div>
+
+                    <div class="card">
+                        <span class="small-label">CHARACTER COUNT</span>
+                        <h3 id="auto-character-count">—</h3>
+                    </div>
+
+                    <div class="card">
+                        <span class="small-label">SEGMENTATION SCORE</span>
+                        <h3 id="auto-segmentation-score">—</h3>
+                    </div>
+
+                    <div class="card">
+                        <span class="small-label">SEARCH TIME</span>
+                        <h3 id="auto-processing-time">—</h3>
+                    </div>
+
+                </div>
+
+
+                <!-- IMAGE RESULTS -->
+
+                <h2 class="section-title results-heading">
+                    Plate Segmentation Results
+                </h2>
+
+                <div class="result-grid">
+
+                    <div class="result-card">
+
+                        <span class="stage-label">STAGE 01</span>
+
+                        <h3>Original Image</h3>
+
+                        <div class="result-image">
+                            <img id="result-original"
+                                alt="Original vehicle image">
+                        </div>
+
+                    </div>
+
+
+                    <div class="result-card">
+
+                        <span class="stage-label">STAGE 02</span>
+
+                        <h3>Plate Localization</h3>
+
+                        <div class="result-image">
+                            <img id="result-plate_localization"
+                                alt="Selected plate region">
+                        </div>
+
+                    </div>
+
+
+                    <div class="result-card">
+
+                        <span class="stage-label">STAGE 03</span>
+
+                        <h3>Plate Cropping</h3>
+
+                        <div class="result-image plate-result">
+                            <img id="result-plate_crop"
+                                alt="Cropped plate">
+                        </div>
+
+                    </div>
+
+
+                    <div class="result-card">
+
+                        <span class="stage-label">STAGE 04</span>
+
+                        <h3>Binary Segmentation</h3>
+
+                        <div class="result-image plate-result">
+                            <img id="result-binary_plate"
+                                alt="Binary plate image">
+                        </div>
+
+                    </div>
+
+                </div>
+
+
+                <!-- CHARACTER SEGMENTATION -->
+
+                <h2 class="section-title results-heading">
+                    Character Segmentation
+                </h2>
+
+                <div class="content-panel">
+
+                    <p>
+                        Individual character regions extracted
+                        from the selected binary plate.
+                    </p>
+
+                    <div id="automatic-character-grid"
+                        class="character-grid">
+                    </div>
+
+                </div>
+
+
+                <!-- SELECTED PARAMETERS -->
+
+                <h2 class="section-title results-heading">
+                    Automatically Selected Parameters
+                </h2>
+
+                <div class="content-panel">
+
+                    <div id="automatic-parameters"
+                        class="parameter-grid">
+                    </div>
+
+                </div>
+
+
+                <!-- RECOGNITION STATUS -->
+
+                <h2 class="section-title results-heading">
+                    Pattern Recognition
+                </h2>
+
+                <div class="content-panel">
+
+                    <span class="badge pending">
+                        Pending Integration
+                    </span>
+
+                    <p class="recognition-note">
+                        Character recognition will become available
+                        after the Feature Extraction and Pattern
+                        Recognition modules are integrated.
+                    </p>
+
+                </div>
+
+            </div>
+
+        </section>
+
+        </section>
+
+        <!-- MANUAL PROCESSING -->
+        <section id="manual" class="page" hidden>
+
+            <div class="content-panel">
+
+                <h2>Manual Image Processing</h2>
+
+                <p>
+                    Configure digital image processing parameters
+                    and analyse their effects on license plate segmentation.
+                </p>
+
+                <div class="processing-toolbar">
+
+                    <div>
+                        <span class="small-label">SELECTED IMAGE</span>
+
+                        <strong id="manual-image-name">
+                            No image selected
+                        </strong>
+                    </div>
+
+                    <button class="outline-button"
+                            data-target="upload">
+                        Change Image
+                    </button>
+
+                </div>
+
+            </div>
+
+
+            <!-- PARAMETER CONTROLS -->
+
+            <h2 class="section-title results-heading">
+                Processing Parameters
+            </h2>
+
+            <form id="manual-form">
+
+                <div class="manual-control-grid">
+
+                    <!-- IMAGE ENHANCEMENT -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 01</span>
+
+                        <h3>Image Enhancement</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-gaussian-kernel">
+                                Gaussian Kernel Size
+                            </label>
+
+                            <select id="manual-gaussian-kernel">
+                                <option value="3" selected>3 × 3</option>
+                                <option value="5">5 × 5</option>
+                                <option value="7">7 × 7</option>
+                                <option value="9">9 × 9</option>
+                            </select>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-gaussian-sigma">
+                                Gaussian Sigma
+                            </label>
+
+                            <input type="number"
+                                id="manual-gaussian-sigma"
+                                min="0.1"
+                                max="5"
+                                step="0.1"
+                                value="1.0"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-unsharp-amount">
+                                Unsharp Masking Amount
+                            </label>
+
+                            <input type="number"
+                                id="manual-unsharp-amount"
+                                min="0"
+                                max="3"
+                                step="0.1"
+                                value="1.0"
+                                required>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- COLOUR IMAGE PROCESSING -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 02</span>
+
+                        <h3>Colour Image Processing</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-hsv">
+                                HSV Histogram Equalization
+                            </label>
+
+                            <select id="manual-hsv">
+
+                                <option value="true" selected>
+                                    Enabled
+                                </option>
+
+                                <option value="false">
+                                    Disabled
+                                </option>
+
+                            </select>
+
+                        </div>
+
+                        <p class="control-description">
+                            Enhance image brightness and contrast
+                            through histogram equalization
+                            of the HSV Value channel.
+                        </p>
+
+                    </div>
+
+
+                    <!-- EDGE DETECTION -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 03</span>
+
+                        <h3>Edge Detection</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-sobel-kernel">
+                                Sobel Kernel Size
+                            </label>
+
+                            <select id="manual-sobel-kernel">
+                                <option value="3" selected>3 × 3</option>
+                                <option value="5">5 × 5</option>
+                                <option value="7">7 × 7</option>
+                            </select>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-canny-low">
+                                Canny Low Threshold
+                            </label>
+
+                            <input type="number"
+                                id="manual-canny-low"
+                                min="0"
+                                max="254"
+                                value="50"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-canny-high">
+                                Canny High Threshold
+                            </label>
+
+                            <input type="number"
+                                id="manual-canny-high"
+                                min="1"
+                                max="255"
+                                value="150"
+                                required>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- MORPHOLOGICAL OPERATIONS -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 03</span>
+
+                        <h3>Morphological Closing</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-closing-width">
+                                Kernel Width
+                            </label>
+
+                            <input type="number"
+                                id="manual-closing-width"
+                                min="1"
+                                max="101"
+                                value="25"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-closing-height">
+                                Kernel Height
+                            </label>
+
+                            <input type="number"
+                                id="manual-closing-height"
+                                min="1"
+                                max="101"
+                                value="15"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-closing-iterations">
+                                Iterations
+                            </label>
+
+                            <input type="number"
+                                id="manual-closing-iterations"
+                                min="1"
+                                max="5"
+                                value="1"
+                                required>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- GEOMETRIC FILTERING -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 03</span>
+
+                        <h3>Plate Candidate Filtering</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-min-area">
+                                Minimum Area Ratio
+                            </label>
+
+                            <input type="number"
+                                id="manual-min-area"
+                                min="0.0001"
+                                max="1"
+                                step="0.0001"
+                                value="0.0004"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-max-area">
+                                Maximum Area Ratio
+                            </label>
+
+                            <input type="number"
+                                id="manual-max-area"
+                                min="0.0001"
+                                max="1"
+                                step="0.0001"
+                                value="0.05"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-min-aspect">
+                                Minimum Aspect Ratio
+                            </label>
+
+                            <input type="number"
+                                id="manual-min-aspect"
+                                min="1"
+                                max="15"
+                                step="0.05"
+                                value="1.5"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-max-aspect">
+                                Maximum Aspect Ratio
+                            </label>
+
+                            <input type="number"
+                                id="manual-max-aspect"
+                                min="1"
+                                max="15"
+                                step="0.05"
+                                value="7.0"
+                                required>
+
+                        </div>
+
+                        <div class="control-group">
+
+                            <label for="manual-max-angle">
+                                Maximum Rotation Angle
+                            </label>
+
+                            <input type="number"
+                                id="manual-max-angle"
+                                min="0"
+                                max="90"
+                                value="45"
+                                required>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- THRESHOLDING -->
+
+                    <div class="control-card">
+
+                        <span class="stage-label">MODULE 03</span>
+
+                        <h3>Thresholding</h3>
+
+                        <div class="control-group">
+
+                            <label for="manual-threshold-method">
+                                Thresholding Method
+                            </label>
+
+                            <select id="manual-threshold-method">
+
+                                <option value="global">
+                                    Global Thresholding
+                                </option>
+
+                                <option value="otsu">
+                                    Otsu Thresholding
+                                </option>
+
+                                <option value="adaptive">
+                                    Adaptive Thresholding
+                                </option>
+
+                            </select>
+
+                        </div>
+
+                        <div class="control-group"
+                            id="manual-global-controls">
+
+                            <label for="manual-global-threshold">
+                                Global Threshold Value
+                            </label>
+
+                            <input type="number"
+                                id="manual-global-threshold"
+                                min="0"
+                                max="255"
+                                value="128"
+                                required>
+
+                        </div>
+
+                        <div id="manual-adaptive-controls" hidden>
+
+                            <div class="control-group">
+
+                                <label for="manual-adaptive-block">
+                                    Adaptive Block Size
+                                </label>
+
+                                <input type="number"
+                                    id="manual-adaptive-block"
+                                    min="3"
+                                    max="101"
+                                    step="2"
+                                    value="21"
+                                    required>
+
+                            </div>
+
+                            <div class="control-group">
+
+                                <label for="manual-adaptive-c">
+                                    Adaptive C Value
+                                </label>
+
+                                <input type="number"
+                                    id="manual-adaptive-c"
+                                    min="-50"
+                                    max="50"
+                                    value="-10"
+                                    required>
+
+                            </div>
+
+                        </div>
+
+                        <p id="manual-otsu-description"
+                        class="control-description"
+                        hidden>
+
+                            Otsu's method automatically calculates
+                            a global threshold from the image histogram.
+
+                        </p>
+
+                    </div>
+
+                </div>
+
+
+                <!-- PROCESSING BUTTONS -->
+
+                <div class="content-panel manual-actions">
+
+                    <button type="button"
+                            class="action-button"
+                            id="run-manual-processing"
+                            disabled>
+
+                        Run Manual Processing
+
+                    </button>
+
+                    <button type="reset"
+                            class="outline-button">
+
+                        Reset Parameters
+
+                    </button>
+
+                </div>
+
+            </form>
+
+
+            <!-- PROCESSING STATUS -->
+
+            <div id="manual-status"
+                class="processing-status"
+                role="status"
+                hidden>
+            </div>
+
+
+            <!-- PROCESSING RESULTS -->
+
+            <h2 class="section-title results-heading">
+                Manual Processing Results
+            </h2>
+
+            <div class="content-panel"
+                id="manual-results-placeholder">
+
+                <div class="placeholder">
+                    Processing results will appear here.
+                </div>
+
+            </div>
+
+
+            <!-- MANUAL PROCESSING RESULTS -->
+
+            <div id="manual-results" hidden>
+
+                <!-- SUMMARY -->
+
+                <h2 class="section-title results-heading">
+                    Processing Summary
+                </h2>
+
+                <div id="manual-summary"
+                    class="parameter-grid">
+                </div>
+
+
+                <!-- PROCESSING STAGES -->
+
+                <h2 class="section-title results-heading">
+                    Image Processing Stages
+                </h2>
+
+                <div id="manual-result-grid"
+                    class="result-grid">
+                </div>
+
+
+                <!-- CHARACTER SEGMENTATION -->
+
+                <h2 class="section-title results-heading">
+                    Character Segmentation
+                </h2>
+
+                <div class="content-panel">
+
+                    <div id="manual-character-grid"
+                        class="character-grid">
+                    </div>
+
+                </div>
+
+
+                <!-- APPLIED PARAMETERS -->
+
+                <h2 class="section-title results-heading">
+                    Applied Parameters
+                </h2>
+
+                <div class="content-panel">
+
+                    <div id="manual-parameters"
+                        class="parameter-grid">
+                    </div>
+
+                </div>
+
+            </div>
+            
+
+        </section>
+
+        <!-- VEHICLE DATABASE -->
+        <section id="database" class="page" hidden>
+
+            <div class="content-panel">
+                <h2>Vehicle Database</h2>
+                <p>Manage registered vehicle information.</p>
+
+                <div class="placeholder">
+                    Registered Vehicles
+                </div>
+            </div>
+
+        </section>
+
+
+        <!-- RECOGNITION HISTORY -->
+        <section id="history" class="page" hidden>
+
+            <div class="content-panel">
+                <h2>Recognition History</h2>
+                <p>View previous vehicle recognition records.</p>
+
+                <div class="placeholder">
+                    Recognition Records
+                </div>
+            </div>
+
+        </section>
+
+
+        <!-- EVALUATION -->
+        <section id="evaluation" class="page" hidden>
+
+            <div class="content-panel">
+                <h2>System Evaluation</h2>
+                <p>Analyse segmentation and recognition performance.</p>
+
+                <div class="placeholder">
+                    Evaluation Results
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+
+</body>
