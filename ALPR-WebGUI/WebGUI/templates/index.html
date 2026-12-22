@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ALPR | Smart Entrance System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script defer src="{{ url_for('static', filename='script.js') }}"></script>
+</head>
+<body>
+  <header class="topbar"><div class="brand"><span class="brand-mark">ALPR</span><div><strong>Smart Entrance System</strong><small>Digital Image Processing</small></div></div><span class="prototype">GUI Prototype</span></header>
+  <main>
+    <div class="page-title"><h1>License Plate Recognition</h1><p>Upload vehicle images to detect and recognize license plates.</p></div>
+    <section class="card">
+      <div class="between"><h2>Upload Images</h2><small id="file-count" aria-live="polite">0 images selected</small></div>
+      <input type="file" id="upload" accept="image/jpeg,image/png,image/webp,image/bmp" multiple hidden>
+      <button class="drop" id="drop" type="button">
+        <span class="upload-icon" aria-hidden="true">↑</span><strong>Drop images here or browse files</strong><small>JPG, PNG, WEBP, BMP · Multiple images supported</small>
+      </button>
+      <p class="error" id="file-error" role="alert" hidden></p>
+      <div class="queue" id="queue"></div>
+      <div class="between actions"><button id="sample" class="secondary">Try sample images</button><button id="clear" class="subtle" disabled>Clear all</button></div>
+    </section>
+    <section class="card">
+      <h2>Processing Mode</h2>
+      <div class="mode-switch" role="group" aria-label="Processing Mode">
+        <button id="auto" class="mode active" aria-pressed="true"><strong>⚡ Automatic</strong><small>System-selected parameters</small></button>
+        <button id="manual" class="mode" aria-pressed="false"><strong>⚙ Manual</strong><small>Customize parameters</small></button>
+      </div>
+      <div id="auto-panel" class="auto-panel" role="group" aria-label="Automatic Processing Strategy">
+        <button id="standard" class="strategy-option active" type="button" aria-pressed="true">
+          <span class="strategy-indicator" aria-hidden="true"></span><span><strong>Standard Mode</strong><small>Balance processing speed and recognition accuracy.</small></span><span class="default-label">Default</span>
+        </button>
+        <button id="advanced" class="strategy-option" type="button" aria-pressed="false">
+          <span class="strategy-indicator" aria-hidden="true"></span><span><strong>Advanced Mode</strong><small>More comprehensive search for challenging images.</small></span>
+        </button>
+      </div>
+      <div id="manual-panel" class="manual-panel" hidden>
+        <div class="module">
+          <div class="between module-heading"><h3>1. Image Enhancement</h3><button id="reset" class="secondary compact">Reset settings</button></div>
+          <div class="grid">
+            <label>Enhancement Method<select id="enh"><option>CLAHE</option><option>Histogram Equalization</option><option>Gamma Correction</option><option>None</option></select></label>
+            <label>Noise Reduction<select id="noise"><option>Gaussian Filter</option><option>Median Filter</option><option>None</option></select></label>
+          </div>
+        </div>
+        <div class="module">
+          <h3>2. Colour Image Processing</h3>
+          <div class="grid">
+            <label>Colour Space<select id="colour"><option>Grayscale</option><option>HSV</option><option>RGB</option><option>Lab</option></select></label>
+            <label>Colour Processing<select id="colour-op"><option>Automatic</option><option>Channel Extraction</option><option>Colour Masking</option></select></label>
+          </div>
+        </div>
+        <div class="module">
+          <h3>3. Image Segmentation</h3>
+          <label>Thresholding Method<select id="threshold"><option>Otsu Thresholding</option><option>Adaptive Thresholding</option><option>Global Thresholding</option></select></label>
+          <div class="grid canny-grid">
+            <div class="canny"><div class="between"><label for="low-n">Canny Low</label><input id="low-n" type="number" min="0" max="255" value="50" step="1"></div><input aria-label="Canny Low slider" id="low-r" type="range" min="0" max="255" value="50"><div class="between"><small>0</small><small>255</small></div></div>
+            <div class="canny"><div class="between"><label for="high-n">Canny High</label><input id="high-n" type="number" min="0" max="255" value="150" step="1"></div><input aria-label="Canny High slider" id="high-r" type="range" min="0" max="255" value="150"><div class="between"><small>0</small><small>255</small></div></div>
+          </div>
+          <div class="end"><button id="reset-canny" class="secondary compact">↺ Reset Canny</button></div>
+          <div class="grid segmentation-bottom">
+            <label>Morphological Kernel<select id="kernel"><option>3 × 3</option><option selected>5 × 5</option><option>7 × 7</option></select></label>
+            <label>Search Strategy<select id="strategy"><option>Standard Search</option><option>Full Parameter Search</option></select></label>
+          </div>
+        </div>
+        <div class="module"><h3>4. Feature Extraction</h3><div class="between fixed-row"><span>Feature Extraction Method</span><span class="fixed">Default · Automatic</span></div></div>
+        <div class="module"><h3>5. Pattern Recognition</h3><div class="between fixed-row"><span>Recognition Method</span><span class="fixed">Default · Automatic</span></div></div>
+      </div>
+      <div class="between actions run-row"><small id="mode-notice">Automatic / Standard Mode</small><button class="primary" id="start" disabled>▶ Start Recognition</button></div>
+      <div id="progress-area" class="progress-box" hidden aria-live="polite"><div class="between"><strong id="current-stage"></strong><span id="percentage">0%</span></div><progress id="progress" value="0" max="100"></progress><div class="between"><small id="current-file"></small><small id="elapsed"></small></div></div>
+    </section>
+    <section class="card">
+      <div class="between"><h2>Recognition Results</h2><small id="result-count">0 processed</small></div>
+      <div class="summary" id="summary" hidden><div class="metric"><small>Images Processed</small><strong id="processed">0</strong></div><div class="metric"><small>Sample Matches</small><strong id="matched" class="accent">0</strong></div><div class="metric"><small>Demo Run Time</small><strong id="duration">0 s</strong></div></div>
+      <div id="results" class="empty" aria-live="polite">No recognition results yet.</div>
+      <div id="detail" class="detail" hidden></div>
+    </section>
+    <footer>Interactive prototype · No DIP algorithms are connected. Sample results and progress are simulated.</footer>
+  </main>
+</body>
+</html>
