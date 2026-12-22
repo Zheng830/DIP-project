@@ -1,0 +1,1952 @@
+"""Image pattern recognition for a Malaysian Automatic Licence Plate
+Recognition (ALPR) system.
+
+This module is the pattern recognition stage of the ALPR pipeline. It takes the
+individual character images produced by the segmentation stage and
+
+1. normalises every glyph to a standard 32 x 32 canvas,
+2. extracts shape features (HOG, zoning, projections, thumbnail and structural
+   features),
+3. classifies the glyph with a k-Nearest Neighbour (k-NN) classifier that was
+   trained on synthetic glyphs rendered from system fonts, and
+4. assembles the recognised characters, left to right, into a Malaysian plate
+   string such as ``"WEN 5049"``.
+
+The classifier alphabet follows the JPJ convention: the letters ``I`` and ``O``
+are not used on Malaysian plates, which removes the classic ``0/O`` and ``1/I``
+confusions.
+
+The module also contains evaluation helpers that report accuracy, precision,
+recall and F1-score for
+
+* the character classifier on a held-out validation set rendered with fonts
+  that are NOT used during training, and
+* the complete plate recogniser on labelled dataset images (plate-level exact
+  match accuracy and character-level precision / recall).
+
+The public recognition function ``recognize_characters`` is compatible with the
+``recognize_function`` argument expected by
+``modules.recognition_search.automatic_recognition_search``.
+"""
+
+import itertools
+import os
+import re
+from pathlib import Path
+from time import perf_counter
+
+import cv2
+import numpy as np
+
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+
+# Digits + Malaysian plate letters (letters I and O are not used by JPJ).
+MALAYSIAN_PLATE_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+# 1-3 prefix letters followed by 1-4 digits, e.g. "A 1234", "WEN 5049".
+MALAYSIAN_PLATE_PATTERN = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
+
+# Multi-plate filters: drop fragments such as "F 11" and low-confidence reads.
+MULTI_PLATE_MIN_CONFIDENCE = 0.3
+MULTI_PLATE_MIN_LENGTH = 4
+
+MODEL_VERSION = "malaysian-alpr-hog-zoning-project-knn-v3"
+
+PROJECT_FEATURE_DIMENSIONS = 19
+
+try:
+    from modules.feature_extraction import extract_character_features as _project_features
+except ModuleNotFoundError:
+    from feature_extraction import extract_character_features as _project_features
+
+
+def _extract_project_features(character_image):
+    return _project_features(character_image)
+MODEL_CACHE_PATH = Path(__file__).with_name("recognition_model_cache.npz")
+
+# Glyph normalisation canvas.
+CANVAS_SIZE = 32
+GLYPH_FIT_SIZE = 28
+
+# Feature parameters.
+HOG_CELL_SIZE = 8
+HOG_BINS = 9
+ZONING_GRID = 4
+THUMBNAIL_SIZE = 12
+PROJECTION_BINS = 16
+
+# k-NN and confidence calibration.
+K_NEIGHBOURS = 5
+SOFTMAX_TEMPERATURE = 0.045
+
+# Fonts used to synthesise the training glyphs. The file names are resolved
+# case-insensitively inside the operating system font directory.
+TRAIN_FONT_FILES = (
+    "arial.ttf", "arialbd.ttf", "ariblk.ttf", "ARLRDBD.TTF",
+    "bahnschrift.ttf", "calibri.ttf", "calibrib.ttf", "Candarab.ttf",
+    "consolab.ttf", "corbelb.ttf", "Dengb.ttf", "DUBAI-BOLD.TTF",
+    "ebrimabd.ttf", "FRABK.TTF", "framd.ttf", "GOTHICB.TTF",
+    "impact.ttf", "LSANSD.TTF", "LSANSDI.TTF", "LeelawDB.ttf",
+    "lucon.ttf", "seguisb.ttf", "segoeuib.ttf", "tahoma.ttf",
+    "tahomabd.ttf", "trebuc.ttf", "trebucbd.ttf", "verdana.ttf",
+    "verdanab.ttf"
+)
+
+# Unseen fonts used only for validation, so the reported metrics measure
+# generalisation instead of memorisation of the training glyphs.
+VALIDATION_FONT_FILES = (
+    "ARIALNB.TTF", "ARIALN.TTF", "ARIALNBI.TTF", "cambriab.ttf",
+    "malgunbd.ttf", "mmrtextb.ttf", "OCRAEXT.TTF", "pala.ttf",
+    "ROCKB.TTF", "SCHLBKB.TTF", "seguibli.ttf", "timesbd.ttf"
+)
+
+# If no TrueType font can be found (for example on a minimal Linux machine),
+# OpenCV's built-in Hershey fonts are used instead.
+FALLBACK_TRAIN_CV2_FONTS = (
+    cv2.FONT_HERSHEY_SIMPLEX,
+    cv2.FONT_HERSHEY_DUPLEX,
+    cv2.FONT_HERSHEY_COMPLEX,
+)
+FALLBACK_VALIDATION_CV2_FONTS = (
+    cv2.FONT_HERSHEY_TRIPLEX,
+    cv2.FONT_HERSHEY_PLAIN,
+)
+
+DEFAULT_TRAIN_SEED = 2026
+DEFAULT_VALIDATION_SEED = 99
+DEFAULT_AUGMENTATIONS_PER_GLYPH = 6
+DEFAULT_VALIDATION_AUGMENTATIONS = 3
+
+# Primary plate of every image in the project dataset. Used by the end-to-end
+# dataset evaluation helper and by the command line report.
+DATASET_DIR = Path(__file__).resolve().parent.parent / "dataset"
+DATASET_GROUND_TRUTH = {
+    "car01.jpg": "JLJ 5807",
+    "car02.JPG": "WEN 5049",
+    "car03.jpg": "VJU 444",
+    "car04.JPG": "PLL 4357",
+    "car05.JPG": "VBL 1655",
+}
+
+# Every visible plate per image, checked against the photos. car03 is left out
+# until its plate has been read at full resolution.
+DATASET_MULTI_GROUND_TRUTH = {
+    "car02.JPG": ["WEN 5049"],
+    "car04.JPG": ["PGN 35", "PLL 4357"],
+    "car05.JPG": ["VBU 7685", "PER 2053"],
+}
+
+
+# ==========================================
+# GLYPH NORMALISATION
+# ==========================================
+
+def _to_grayscale_uint8(image):
+    """Convert an arbitrary character image to an 8-bit grayscale image."""
+    if image is None:
+        return None
+
+    array = np.asarray(image)
+    if array.size == 0:
+        return None
+
+    if array.dtype != np.uint8:
+        array = cv2.normalize(
+            array.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX
+        ).astype(np.uint8)
+
+    if array.ndim == 3:
+        if array.shape[2] == 4:
+            array = cv2.cvtColor(array, cv2.COLOR_BGRA2GRAY)
+        else:
+            array = cv2.cvtColor(array, cv2.COLOR_BGR2GRAY)
+
+    if array.ndim != 2:
+        return None
+
+    return array
+
+
+def _binarize_glyph(grayscale):
+    """Return a binary image with the glyph in white (255) on black (0)."""
+    unique_values = np.unique(grayscale)
+
+    if unique_values.size <= 2:
+        binary = np.where(grayscale > 0, 255, 0).astype(np.uint8)
+        return binary
+
+    # Non-binary input: assume the background dominates. If the image is
+    # mostly bright, invert so the glyph remains the foreground.
+    use_inverse = float(np.mean(grayscale)) > 127.0
+    threshold_type = (
+        cv2.THRESH_BINARY_INV if use_inverse else cv2.THRESH_BINARY
+    )
+    _, binary = cv2.threshold(
+        grayscale, 0, 255, threshold_type + cv2.THRESH_OTSU
+    )
+    return binary
+
+
+def _crop_to_foreground(binary):
+    """Crop a binary glyph tightly to the bounding box of its foreground."""
+    coordinates = cv2.findNonZero((binary > 0).astype(np.uint8))
+    if coordinates is None:
+        return None
+
+    x, y, width, height = cv2.boundingRect(coordinates)
+    return binary[y:y + height, x:x + width].copy()
+
+
+def normalize_character_image(image):
+    """Normalise a character image to a fixed 32 x 32 float canvas.
+
+    The glyph is cropped tightly, scaled while preserving its aspect ratio so
+    that its longer side occupies ``GLYPH_FIT_SIZE`` pixels, and centred on a
+    black ``CANVAS_SIZE`` square. Aspect ratio is preserved on purpose because
+    it separates narrow glyphs such as ``1`` from wide glyphs such as ``W``.
+
+    Returns
+    -------
+    canvas : np.ndarray or None
+        ``CANVAS_SIZE`` x ``CANVAS_SIZE`` float32 image with values in [0, 1].
+        ``None`` when the input contains no foreground.
+    metadata : dict
+        Aspect ratio and simple ink measurements of the cropped glyph.
+    """
+    grayscale = _to_grayscale_uint8(image)
+    if grayscale is None:
+        return None, {"aspect_ratio": 0.0, "fill_ratio": 0.0,
+                      "cropped_shape": (0, 0)}
+
+    binary = _binarize_glyph(grayscale)
+    cropped = _crop_to_foreground(binary)
+
+    if cropped is None:
+        return None, {"aspect_ratio": 0.0, "fill_ratio": 0.0,
+                      "cropped_shape": (0, 0)}
+
+    height, width = cropped.shape[:2]
+    aspect_ratio = width / float(height)
+    fill_ratio = float(np.count_nonzero(cropped)) / float(height * width)
+
+    scale = GLYPH_FIT_SIZE / float(max(height, width))
+    new_width = max(1, int(round(width * scale)))
+    new_height = max(1, int(round(height * scale)))
+
+    # INTER_AREA avoids aliasing when shrinking; INTER_LINEAR keeps thin
+    # strokes alive when enlarging very small segmented characters.
+    interpolation = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(
+        cropped.astype(np.float32) / 255.0,
+        (new_width, new_height),
+        interpolation=interpolation
+    )
+    resized = np.clip(resized, 0.0, 1.0)
+
+    canvas = np.zeros((CANVAS_SIZE, CANVAS_SIZE), dtype=np.float32)
+    y_offset = (CANVAS_SIZE - new_height) // 2
+    x_offset = (CANVAS_SIZE - new_width) // 2
+    canvas[
+        y_offset:y_offset + new_height,
+        x_offset:x_offset + new_width
+    ] = resized
+
+    metadata = {
+        "aspect_ratio": aspect_ratio,
+        "fill_ratio": fill_ratio,
+        "cropped_shape": (height, width)
+    }
+    return canvas, metadata
+
+
+# ==========================================
+# FEATURE EXTRACTION
+# ==========================================
+
+def _unit_normalize(vector):
+    vector = np.asarray(vector, dtype=np.float32).ravel()
+    norm = float(np.linalg.norm(vector))
+    if norm < 1e-8:
+        return vector
+    return vector / norm
+
+
+def _hog_features(canvas):
+    """Histogram of Oriented Gradients on the normalised 32 x 32 canvas.
+
+    8 x 8 cells, 9 unsigned orientation bins (0-180 degrees, 20 degrees per
+    bin) and 2 x 2 overlapping blocks with L2-Hys normalisation.
+    The output length is 3 x 3 blocks x 4 cells x 9 bins = 324.
+    """
+    horizontal = cv2.Sobel(canvas, cv2.CV_32F, 1, 0, ksize=3)
+    vertical = cv2.Sobel(canvas, cv2.CV_32F, 0, 1, ksize=3)
+    magnitude = cv2.magnitude(horizontal, vertical)
+
+    orientation = np.degrees(np.arctan2(vertical, horizontal)) % 180.0
+    orientation_bins = orientation / 180.0 * HOG_BINS
+    lower_bin = np.floor(orientation_bins).astype(np.int32) % HOG_BINS
+    upper_weight = (orientation_bins - np.floor(orientation_bins)).astype(
+        np.float32
+    )
+    lower_weight = 1.0 - upper_weight
+
+    cell_count = CANVAS_SIZE // HOG_CELL_SIZE
+    histogram = np.zeros(
+        (cell_count, cell_count, HOG_BINS), dtype=np.float32
+    )
+
+    for row in range(cell_count):
+        for column in range(cell_count):
+            cell_slice = (
+                slice(row * HOG_CELL_SIZE, (row + 1) * HOG_CELL_SIZE),
+                slice(column * HOG_CELL_SIZE, (column + 1) * HOG_CELL_SIZE)
+            )
+            cell_magnitude = magnitude[cell_slice].ravel()
+            cell_lower = lower_bin[cell_slice].ravel()
+            np.add.at(
+                histogram[row, column], cell_lower,
+                cell_magnitude * lower_weight[cell_slice].ravel()
+            )
+            np.add.at(
+                histogram[row, column], (cell_lower + 1) % HOG_BINS,
+                cell_magnitude * upper_weight[cell_slice].ravel()
+            )
+
+    blocks = []
+    for row in range(cell_count - 1):
+        for column in range(cell_count - 1):
+            block = histogram[row:row + 2, column:column + 2, :].ravel()
+            block = block / (np.linalg.norm(block) + 1e-6)
+            block = np.minimum(block, 0.2)
+            block = block / (np.linalg.norm(block) + 1e-6)
+            blocks.append(block)
+
+    return np.concatenate(blocks).astype(np.float32)
+
+
+def _count_holes(canvas):
+    """Count enclosed background regions (holes) in the glyph.
+
+    Examples: ``0``, ``A``, ``D``, ``P``, ``Q``, ``R``, ``6``, ``8``, ``9``
+    have one hole, ``B`` has two holes. The feature separates glyphs with the
+    same outline, such as ``C``/``O``/``D`` or ``P``/``R``/``B``.
+    """
+    binary = (canvas >= 0.5).astype(np.uint8)
+    if not np.any(binary):
+        return 0
+
+    padded = np.pad(binary, 1, mode="constant", constant_values=0)
+    background = (padded == 0).astype(np.uint8)
+    component_count, _ = cv2.connectedComponents(
+        background, connectivity=4
+    )
+    # component_count includes the foreground label (0) and the outer
+    # background region (which touches the padded border).
+    return max(0, int(component_count) - 2)
+
+
+def _project_feature_group(character_image):
+    """Project feature group from modules/feature_extraction.py (19 values).
+
+    Scaled to [0, 1] so it can be mixed with the other feature groups.
+    Returns zeros when the project extractor rejects the image.
+    """
+    try:
+        features = _extract_project_features(character_image)
+    except (TypeError, ValueError):
+        return np.zeros(PROJECT_FEATURE_DIMENSIONS, dtype=np.float32)
+
+    vector = np.asarray(features["feature_vector"], dtype=np.float32)
+    vector[0] = min(vector[0], 2.0) / 2.0
+    vector[2] = min(vector[2], 2.0) / 2.0
+    return _unit_normalize(vector)
+
+
+def _feature_vector(canvas, metadata, character_image=None):
+    """Concatenate all feature groups into one L2-normalised vector.
+
+    Feature groups (total 324 + 144 + 16 + 32 + 3 = 519 dimensions):
+      * HOG shape descriptor (324)
+      * 12 x 12 low-resolution thumbnail (144)
+      * 4 x 4 zoning densities (16)
+      * horizontal + vertical projection profiles, 16 bins each (32)
+      * structural features: aspect ratio, hole count, fill ratio (3)
+    """
+    hog = _unit_normalize(_hog_features(canvas))
+
+    thumbnail = cv2.resize(
+        canvas, (THUMBNAIL_SIZE, THUMBNAIL_SIZE),
+        interpolation=cv2.INTER_AREA
+    )
+    thumbnail = _unit_normalize(thumbnail)
+
+    zoning = cv2.resize(
+        canvas, (ZONING_GRID, ZONING_GRID), interpolation=cv2.INTER_AREA
+    )
+    zoning = _unit_normalize(zoning)
+
+    row_profile = canvas.mean(axis=1).astype(np.float32).reshape(1, -1)
+    column_profile = canvas.mean(axis=0).astype(np.float32).reshape(-1, 1)
+    row_profile = cv2.resize(
+        row_profile, (PROJECTION_BINS, 1), interpolation=cv2.INTER_AREA
+    ).ravel()
+    column_profile = cv2.resize(
+        column_profile, (1, PROJECTION_BINS), interpolation=cv2.INTER_AREA
+    ).ravel()
+    projections = _unit_normalize(
+        np.concatenate([_unit_normalize(row_profile),
+                        _unit_normalize(column_profile)])
+    )
+
+    aspect_feature = min(max(float(metadata["aspect_ratio"]), 0.0), 2.0) / 2.0
+    holes_feature = min(_count_holes(canvas), 2) / 2.0
+    fill_feature = min(max(float(metadata["fill_ratio"]), 0.0), 1.0)
+    structural = _unit_normalize(
+        np.array([aspect_feature, holes_feature, fill_feature],
+                 dtype=np.float32)
+    )
+
+    groups = [
+        hog,
+        0.85 * thumbnail,
+        0.55 * zoning,
+        0.55 * projections,
+        0.50 * structural
+    ]
+    if character_image is not None:
+        groups.append(0.60 * _project_feature_group(character_image))
+
+    feature = np.concatenate(groups)
+
+    return _unit_normalize(feature).astype(np.float32)
+
+
+def extract_character_features(image):
+    """Extract the 519-dimensional feature vector of a character image.
+
+    Returns ``None`` when the image contains no foreground pixels.
+    """
+    canvas, metadata = normalize_character_image(image)
+    if canvas is None:
+        return None
+    return _feature_vector(canvas, metadata, image)
+
+
+# ==========================================
+# SYNTHETIC TRAINING DATA (SYSTEM FONTS)
+# ==========================================
+
+def _font_search_directories():
+    directories = []
+
+    windows_directory = os.environ.get("WINDIR") or os.environ.get(
+        "SystemRoot"
+    )
+    if windows_directory:
+        directories.append(Path(windows_directory) / "Fonts")
+
+    directories.extend([
+        Path.home() / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts",
+        Path.home() / ".fonts",
+        Path.home() / ".local" / "share" / "fonts",
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+        Path("/Library/Fonts"),
+        Path("/System/Library/Fonts"),
+    ])
+
+    return [directory for directory in directories if directory.is_dir()]
+
+
+def _font_entries(filename_list):
+    """Resolve font file names (case-insensitively) to PIL font entries."""
+    available = {}
+    for directory in _font_search_directories():
+        try:
+            for path in directory.rglob("*"):
+                if path.suffix.lower() in (".ttf", ".otf") and path.is_file():
+                    available.setdefault(path.name.lower(), path)
+        except OSError:
+            continue
+
+    entries = []
+    for filename in filename_list:
+        path = available.get(filename.lower())
+        if path is not None and ("pil", str(path)) not in entries:
+            entries.append(("pil", str(path)))
+    return entries
+
+
+def _training_fonts():
+    fonts = _font_entries(TRAIN_FONT_FILES)
+    if fonts:
+        return fonts
+    return [("cv2", face, f"hershey-{index}")
+            for index, face in enumerate(FALLBACK_TRAIN_CV2_FONTS)]
+
+
+def _validation_fonts():
+    fonts = _font_entries(VALIDATION_FONT_FILES)
+    if fonts:
+        return fonts
+    return [("cv2", face, f"hershey-{index}")
+            for index, face in enumerate(FALLBACK_VALIDATION_CV2_FONTS)]
+
+
+def _font_names(fonts):
+    names = []
+    for font in fonts:
+        if font[0] == "pil":
+            names.append(Path(font[1]).name)
+        else:
+            names.append(str(font[2]))
+    return names
+
+
+def _render_glyph(character, font, font_size=96, canvas_size=256):
+    """Render one character with a PIL TrueType font or OpenCV Hershey font.
+
+    Returns a tightly cropped binary image (white glyph on black), or ``None``
+    when the font cannot render the character.
+    """
+    if font[0] == "pil":
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+
+            pil_font = ImageFont.truetype(font[1], int(font_size))
+            image = Image.new("L", (canvas_size, canvas_size), 0)
+            draw = ImageDraw.Draw(image)
+            left, top, right, bottom = draw.textbbox(
+                (0, 0), character, font=pil_font
+            )
+            text_width = right - left
+            text_height = bottom - top
+            if text_width <= 0 or text_height <= 0:
+                return None
+            position = (
+                (canvas_size - text_width) // 2 - left,
+                (canvas_size - text_height) // 2 - top
+            )
+            draw.text(position, character, font=pil_font, fill=255)
+            array = np.asarray(image)
+            binary = np.where(array >= 128, 255, 0).astype(np.uint8)
+            return _crop_to_foreground(binary)
+        except Exception:
+            return None
+
+    font_face = font[1]
+    image = np.zeros((canvas_size, canvas_size), dtype=np.uint8)
+    scale = 4.0
+    thickness = 9
+    (text_width, text_height), baseline = cv2.getTextSize(
+        character, font_face, scale, thickness
+    )
+    origin = (
+        max(0, (canvas_size - text_width) // 2),
+        max(text_height, (canvas_size + text_height) // 2)
+    )
+    cv2.putText(
+        image, character, origin, font_face, scale, 255, thickness,
+        cv2.LINE_AA
+    )
+    binary = np.where(image >= 128, 255, 0).astype(np.uint8)
+    return _crop_to_foreground(binary)
+
+
+def _augment_glyph(binary, rng):
+    """Apply random geometric and thickness changes to a binary glyph.
+
+    Rotation, shear, anisotropic scaling, blur and morphological erosion or
+    dilation imitate the variability of real plates (tilt, perspective, motion
+    blur, thresholding that thickens or thins strokes).
+    """
+    height, width = binary.shape[:2]
+    side = int(max(height, width) * 1.8) + 24
+    canvas = np.zeros((side, side), dtype=np.uint8)
+    y_offset = (side - height) // 2
+    x_offset = (side - width) // 2
+    canvas[y_offset:y_offset + height, x_offset:x_offset + width] = binary
+
+    center = (side / 2.0, side / 2.0)
+    angle = float(rng.uniform(-8.0, 8.0))
+    shear = float(rng.uniform(-0.15, 0.15))
+    scale_x = float(rng.uniform(0.85, 1.12))
+    scale_y = float(rng.uniform(0.88, 1.12))
+
+    rotation = cv2.getRotationMatrix2D(center, angle, 1.0)
+    rotation_3x3 = np.vstack([rotation, [0.0, 0.0, 1.0]])
+    shear_scale = np.array([
+        [scale_x, shear, 0.0],
+        [0.0, scale_y, 0.0],
+        [0.0, 0.0, 1.0]
+    ])
+    translate_to_origin = np.array([
+        [1.0, 0.0, -center[0]],
+        [0.0, 1.0, -center[1]],
+        [0.0, 0.0, 1.0]
+    ])
+    translate_back = np.array([
+        [1.0, 0.0, center[0]],
+        [0.0, 1.0, center[1]],
+        [0.0, 0.0, 1.0]
+    ])
+    # dest = T(center) * R * shear/scale * T(-center) * src
+    transform = (
+        translate_back @ rotation_3x3 @ shear_scale @ translate_to_origin
+    )
+
+    warped = cv2.warpAffine(
+        canvas, transform[:2], (side, side),
+        flags=cv2.INTER_LINEAR, borderValue=0
+    )
+
+    # Simulate blurred / anti-aliased plate edges before thresholding.
+    sigma = float(rng.uniform(0.4, 0.9))
+    warped = cv2.GaussianBlur(warped, (3, 3), sigmaX=sigma)
+    threshold = float(rng.uniform(105.0, 150.0))
+    augmented = np.where(warped >= threshold, 255, 0).astype(np.uint8)
+
+    # Simulate stroke thickening / thinning from enhancement and thresholding.
+    operation = int(rng.integers(0, 3))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    if operation == 1:
+        augmented = cv2.erode(augmented, kernel, iterations=1)
+    elif operation == 2:
+        augmented = cv2.dilate(augmented, kernel, iterations=1)
+
+    cropped = _crop_to_foreground(augmented)
+    if cropped is None:
+        return binary
+    return cropped
+
+
+def build_glyph_dataset(
+    fonts,
+    *,
+    seed=DEFAULT_TRAIN_SEED,
+    augmentations_per_glyph=DEFAULT_AUGMENTATIONS_PER_GLYPH,
+    alphabet=MALAYSIAN_PLATE_ALPHABET,
+    collect_images=False
+):
+    """Render and featurise a synthetic glyph dataset.
+
+    Every character of ``alphabet`` is rendered once per font and augmented
+    ``augmentations_per_glyph`` times. Returns ``(features, labels)`` and, when
+    ``collect_images`` is true, also the raw binary glyph images.
+    """
+    if not fonts:
+        raise ValueError("No fonts are available to synthesise glyphs.")
+
+    rng = np.random.default_rng(seed)
+    feature_rows = []
+    label_rows = []
+    image_rows = [] if collect_images else None
+
+    for font in fonts:
+        for character in alphabet:
+            font_size = int(rng.integers(80, 113))
+            base = _render_glyph(character, font, font_size=font_size)
+            if base is None:
+                continue
+
+            samples = [base]
+            for _ in range(int(augmentations_per_glyph)):
+                samples.append(_augment_glyph(base, rng))
+
+            for sample in samples:
+                features = extract_character_features(sample)
+                if features is None:
+                    continue
+                feature_rows.append(features)
+                label_rows.append(character)
+                if collect_images:
+                    image_rows.append(sample)
+
+    if not feature_rows:
+        raise RuntimeError("Glyph rendering failed for every available font.")
+
+    features = np.stack(feature_rows).astype(np.float32)
+    labels = np.array(label_rows, dtype="<U1")
+
+    if collect_images:
+        return features, labels, image_rows
+
+    return features, labels
+
+
+# ==========================================
+# k-NN MODEL TRAINING, CACHING AND PREDICTION
+# ==========================================
+
+_MODEL_RUNTIME = None
+
+
+def _runtime_from_arrays(features, labels):
+    labels = np.asarray(labels).astype(str)
+    label_list = [
+        label for label in MALAYSIAN_PLATE_ALPHABET if np.any(labels == label)
+    ]
+    indices = {
+        label: np.flatnonzero(labels == label) for label in label_list
+    }
+    return {
+        "features": np.ascontiguousarray(features, dtype=np.float32),
+        "labels": labels,
+        "labels_list": label_list,
+        "indices": indices
+    }
+
+
+def train_recognition_model(force_retrain=False, verbose=False):
+    """Train (or load from cache) the character k-NN classifier.
+
+    The training set is generated from the system fonts listed in
+    ``TRAIN_FONT_FILES``. The feature matrix and labels are cached in
+    ``recognition_model_cache.npz`` next to this module so that repeated runs
+    and the GUI start-up do not pay the synthesis cost again. The cache is
+    invalidated automatically when the feature version or font list changes.
+    """
+    global _MODEL_RUNTIME
+
+    fonts = _training_fonts()
+    signature = "::".join([
+        MODEL_VERSION,
+        ",".join(str(font) for font in fonts)
+    ])
+
+    if not force_retrain and MODEL_CACHE_PATH.exists():
+        try:
+            with np.load(MODEL_CACHE_PATH, allow_pickle=False) as cached:
+                cached_signature = str(cached["signature"].item())
+                if cached_signature == signature:
+                    _MODEL_RUNTIME = _runtime_from_arrays(
+                        cached["features"], cached["labels"]
+                    )
+                    return {
+                        "features": _MODEL_RUNTIME["features"],
+                        "labels": _MODEL_RUNTIME["labels"],
+                        "fonts": _font_names(fonts),
+                        "samples": int(_MODEL_RUNTIME["features"].shape[0]),
+                        "loaded_from_cache": True,
+                        "training_time": 0.0
+                    }
+        except Exception:
+            # Corrupted or incompatible cache: fall through and retrain.
+            pass
+
+    start_time = perf_counter()
+    if verbose:
+        print(
+            f"Training glyph classifier on {len(fonts)} fonts "
+            f"x {len(MALAYSIAN_PLATE_ALPHABET)} characters..."
+        )
+
+    features, labels = build_glyph_dataset(
+        fonts,
+        seed=DEFAULT_TRAIN_SEED,
+        augmentations_per_glyph=DEFAULT_AUGMENTATIONS_PER_GLYPH
+    )
+    training_time = perf_counter() - start_time
+
+    try:
+        np.savez_compressed(
+            MODEL_CACHE_PATH,
+            features=features,
+            labels=labels,
+            signature=np.array(signature)
+        )
+    except OSError:
+        # A read-only installation is fine; the model still works in memory.
+        pass
+
+    _MODEL_RUNTIME = _runtime_from_arrays(features, labels)
+
+    return {
+        "features": features,
+        "labels": labels,
+        "fonts": _font_names(fonts),
+        "samples": int(features.shape[0]),
+        "loaded_from_cache": False,
+        "training_time": float(training_time)
+    }
+
+
+def _get_runtime_model():
+    global _MODEL_RUNTIME
+    if _MODEL_RUNTIME is None:
+        train_recognition_model()
+    return _MODEL_RUNTIME
+
+
+def _class_scores(feature_matrix, runtime_model=None):
+    """Return cosine k-NN class scores for a batch of feature vectors.
+
+    For each class the score is the mean cosine similarity to its ``k``
+    nearest training samples. The feature vectors are already L2-normalised,
+    so cosine similarity is a dot product.
+    """
+    runtime_model = runtime_model or _get_runtime_model()
+    queries = np.atleast_2d(
+        np.asarray(feature_matrix, dtype=np.float32)
+    )
+
+    similarities = queries @ runtime_model["features"].T
+    label_list = runtime_model["labels_list"]
+    scores = np.empty((queries.shape[0], len(label_list)), dtype=np.float32)
+
+    for column, label in enumerate(label_list):
+        class_similarities = similarities[:, runtime_model["indices"][label]]
+        k = min(K_NEIGHBOURS, class_similarities.shape[1])
+        top_k = np.partition(
+            class_similarities, -k, axis=1
+        )[:, -k:]
+        scores[:, column] = top_k.mean(axis=1)
+
+    return scores
+
+
+def _softmax_probabilities(scores):
+    shifted = scores - scores.max(axis=-1, keepdims=True)
+    exponentials = np.exp(shifted / SOFTMAX_TEMPERATURE)
+    return exponentials / exponentials.sum(axis=-1, keepdims=True)
+
+
+def predict_features(feature_matrix, runtime_model=None):
+    """Predict characters and probabilities for a batch of feature vectors."""
+    runtime_model = runtime_model or _get_runtime_model()
+    scores = _class_scores(feature_matrix, runtime_model)
+    probabilities = _softmax_probabilities(scores)
+    label_list = runtime_model["labels_list"]
+    predicted_indices = np.argmax(scores, axis=1)
+
+    predictions = []
+    for row, column in enumerate(predicted_indices):
+        character = label_list[int(column)]
+        confidence = float(probabilities[row, column])
+        order = np.argsort(scores[row])[::-1][:3]
+        alternatives = [
+            (label_list[int(index)], float(probabilities[row, index]))
+            for index in order
+        ]
+        predictions.append({
+            "character": character,
+            "confidence": round(float(np.clip(confidence, 0.0, 1.0)), 6),
+            "alternatives": alternatives
+        })
+    return predictions
+
+
+def recognize_character(character_image, runtime_model=None):
+    """Recognise a single segmented character image.
+
+    Returns a dictionary with ``character``, ``confidence`` (0-1) and the top
+    three ``alternatives`` as ``(character, probability)`` pairs.
+    """
+    features = extract_character_features(character_image)
+    if features is None:
+        return {
+            "character": "?",
+            "confidence": 0.0,
+            "alternatives": []
+        }
+    return predict_features(
+        features.reshape(1, -1), runtime_model
+    )[0]
+
+
+# ==========================================
+# MALAYSIAN PLATE STRING ASSEMBLY
+# ==========================================
+
+def format_plate_string(text):
+    """Format recognised characters into the canonical Malaysian plate string.
+
+    ``"WEN5049"`` becomes ``"WEN 5049"`` (a single space between the leading
+    letters and the trailing digits). Characters outside A-Z and 0-9 are
+    removed; non-standard strings are returned as cleaned uppercase text.
+    """
+    cleaned = re.sub(r"[^A-Z0-9]", "", str(text).upper())
+    if not cleaned:
+        return ""
+
+    match = re.fullmatch(r"([A-Z]+)(\d+)", cleaned)
+    if match:
+        return f"{match.group(1)} {match.group(2)}"
+
+    return cleaned
+
+
+def normalize_plate_string(text):
+    """Canonical form used when comparing predictions with ground truth."""
+    return format_plate_string(text)
+
+
+def validate_malaysian_plate(plate_text):
+    """Check whether the compact text follows the 1-3 letters + 1-4 digits form."""
+    compact = re.sub(r"[^A-Z0-9]", "", str(plate_text).upper())
+    return bool(MALAYSIAN_PLATE_PATTERN.fullmatch(compact))
+
+
+def _compact_plate_text(text):
+    return re.sub(r"[^A-Z0-9]", "", str(text).upper())
+
+
+def recognize_characters(characters, runtime_model=None):
+    """Recognise an ordered list of segmented characters as a plate string.
+
+    This is the callable consumed by ``recognition_search``: it accepts a list
+    of character images (left to right) and returns a dictionary containing
+
+    * ``plate_number`` : canonical plate string, e.g. ``"WEN 5049"``
+    * ``raw_text``     : compact string without the space, e.g. ``"WEN5049"``
+    * ``confidence``   : mean character probability with a format penalty
+    * ``characters``   : per-character results with probabilities
+    * ``is_valid_format`` : whether the text matches the Malaysian pattern
+    """
+    characters = list(characters or [])
+
+    if not characters:
+        return {
+            "plate_number": "",
+            "raw_text": "",
+            "confidence": 0.0,
+            "characters": [],
+            "character_count": 0,
+            "is_valid_format": False,
+            "average_character_confidence": 0.0,
+            "minimum_character_confidence": 0.0
+        }
+
+    features = []
+    feature_positions = []
+
+    for position, character_image in enumerate(characters):
+        feature = extract_character_features(character_image)
+        if feature is not None:
+            features.append(feature)
+            feature_positions.append(position)
+
+    per_character = [
+        {"character": "?", "confidence": 0.0, "alternatives": []}
+        for _ in characters
+    ]
+
+    if features:
+        predictions = predict_features(
+            np.stack(features), runtime_model
+        )
+        for position, prediction in zip(feature_positions, predictions):
+            per_character[position] = prediction
+
+    recognised_text = "".join(
+        result["character"] for result in per_character
+        if result["character"] != "?"
+    )
+    raw_text = re.sub(r"[^A-Z0-9]", "", recognised_text.upper())
+    plate_number = format_plate_string(raw_text)
+
+    confidences = [float(result["confidence"]) for result in per_character]
+    average_confidence = float(np.mean(confidences)) if confidences else 0.0
+    minimum_confidence = float(np.min(confidences)) if confidences else 0.0
+    is_valid_format = bool(
+        raw_text and validate_malaysian_plate(raw_text)
+    )
+
+    # Valid plate layouts are more trustworthy than malformed strings with
+    # stray characters. The factor stays below 1.0 so confidence always keeps
+    # the ordering of the character probabilities.
+    format_factor = 0.90 if is_valid_format else 0.70
+    confidence = average_confidence * format_factor
+
+    if not plate_number:
+        confidence = 0.0
+
+    return {
+        "plate_number": plate_number,
+        "raw_text": raw_text,
+        "confidence": round(float(np.clip(confidence, 0.0, 1.0)), 6),
+        "characters": per_character,
+        "character_count": len(per_character),
+        "is_valid_format": is_valid_format,
+        "average_character_confidence": round(average_confidence, 6),
+        "minimum_character_confidence": round(minimum_confidence, 6)
+    }
+
+
+# ==========================================
+# END-TO-END PLATE RECOGNITION (SEARCH INTEGRATION)
+# ==========================================
+
+def recognize_plate_candidate(candidate, runtime_model=None):
+    """Recognise the plate of one candidate produced by ``recognition_search``."""
+    if candidate is None:
+        return None
+    return recognize_characters(candidate["characters"], runtime_model)
+
+
+def _search_functions():
+    """Import the candidate search helpers, also when run as a script."""
+    import sys
+
+    project_root = str(Path(__file__).resolve().parent.parent)
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+
+    from modules.recognition_search import (
+        generate_character_signature,
+        iter_recognition_candidates,
+        select_best_recognition_result
+    )
+    return (
+        generate_character_signature,
+        iter_recognition_candidates,
+        select_best_recognition_result
+    )
+
+
+def recognize_plate_image(image, threshold_mode="reduced", max_candidates=None):
+    """Run automatic candidate search and return the best recognised plate.
+
+    The search itself lives in ``modules.recognition_search``. Candidates are
+    cached by their character signature and ranked with
+    ``select_best_recognition_result`` using this module's recognition
+    confidence. Returns the best candidate dictionary (with the
+    ``recognition_result`` entry) or ``None`` when no plate candidate is found.
+
+    ``max_candidates`` optionally limits how many segmentation candidates are
+    scored; it is useful for quick interactive runs on large, cluttered images
+    where the full search space is very large.
+    """
+    if image is None:
+        raise ValueError("Invalid input image.")
+
+    generate_character_signature, iter_recognition_candidates, select_best_recognition_result = (
+        _search_functions()
+    )
+
+    recognition_cache = {}
+
+    def enriched_candidates():
+        candidate_stream = iter_recognition_candidates(
+            image, threshold_mode=threshold_mode
+        )
+        if max_candidates is not None:
+            candidate_stream = itertools.islice(
+                candidate_stream, int(max_candidates)
+            )
+
+        for candidate in candidate_stream:
+            signature = generate_character_signature(
+                candidate["characters"]
+            )
+            cache_hit = signature in recognition_cache
+            if not cache_hit:
+                recognition_cache[signature] = recognize_characters(
+                    candidate["characters"]
+                )
+            yield {
+                **candidate,
+                "character_signature": signature,
+                "recognition_result": recognition_cache[signature],
+                "cache_hit": cache_hit
+            }
+
+    return select_best_recognition_result(enriched_candidates())
+
+
+# ==========================================
+# MULTI-PLATE RECOGNITION (ONE RESULT PER CAR)
+# ==========================================
+
+def _candidate_rectangle(candidate):
+    """Axis-aligned (x1, y1, x2, y2) bounds of a candidate's rotated box."""
+    box = np.asarray(candidate["plate_candidate"]["box"], dtype=np.float32)
+    box = box.reshape(-1, 2)
+    x1, y1 = box.min(axis=0)
+    x2, y2 = box.max(axis=0)
+    return float(x1), float(y1), float(x2), float(y2)
+
+
+def _rectangle_iou(first, second):
+    x1 = max(first[0], second[0])
+    y1 = max(first[1], second[1])
+    x2 = min(first[2], second[2])
+    y2 = min(first[3], second[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if intersection <= 0:
+        return 0.0
+    area_a = (first[2] - first[0]) * (first[3] - first[1])
+    area_b = (second[2] - second[0]) * (second[3] - second[1])
+    return intersection / float(area_a + area_b - intersection)
+
+
+def _same_plate_region(first, second, iou_threshold):
+    """True when two boxes describe the same physical plate.
+
+    Boxes overlap enough (IoU), or one box centre lies inside the other box.
+    Centre containment catches the case where a small fragment box sits inside
+    the full plate box, which plain IoU misses.
+    """
+    if _rectangle_iou(first, second) >= iou_threshold:
+        return True
+
+    def centre(rectangle):
+        return (rectangle[0] + rectangle[2]) / 2.0, (rectangle[1] + rectangle[3]) / 2.0
+
+    def contains(outer, point):
+        return outer[0] <= point[0] <= outer[2] and outer[1] <= point[1] <= outer[3]
+
+    return contains(first, centre(second)) or contains(second, centre(first))
+
+
+def recognize_all_plates(
+    image,
+    threshold_mode="reduced",
+    *,
+    iou_threshold=0.3,
+    max_candidates=None,
+    min_confidence=MULTI_PLATE_MIN_CONFIDENCE,
+    require_valid_format=True
+):
+    """Detect every plate in an image and recognise each one separately.
+
+    All plate candidates are scored, then candidates whose boxes overlap
+    (IoU >= ``iou_threshold``) are merged, because they are different
+    segmentations of the same physical plate. Each group keeps its best
+    candidate, ranked by recognition confidence and then segmentation score.
+
+    Returns a list of dictionaries sorted left to right, one per detected
+    plate, with ``plate_number``, ``confidence``, ``box`` (x1, y1, x2, y2),
+    ``is_valid_format`` and the matching ``candidate`` details.
+    """
+    if image is None:
+        raise ValueError("Invalid input image.")
+
+    generate_character_signature, iter_recognition_candidates, _ = (
+        _search_functions()
+    )
+
+    candidate_stream = iter_recognition_candidates(
+        image, threshold_mode=threshold_mode
+    )
+    if max_candidates is not None:
+        candidate_stream = itertools.islice(
+            candidate_stream, int(max_candidates)
+        )
+
+    recognition_cache = {}
+    groups = []
+
+    for candidate in candidate_stream:
+        if not candidate["characters"]:
+            continue
+
+        signature = generate_character_signature(candidate["characters"])
+        if signature not in recognition_cache:
+            recognition_cache[signature] = recognize_characters(
+                candidate["characters"]
+            )
+        recognition = recognition_cache[signature]
+
+        if not recognition["plate_number"]:
+            continue
+        if require_valid_format and not recognition["is_valid_format"]:
+            continue
+        if len(recognition["raw_text"]) < MULTI_PLATE_MIN_LENGTH:
+            continue
+        if recognition["confidence"] < min_confidence:
+            continue
+
+        rectangle = _candidate_rectangle(candidate)
+        rank = (
+            recognition["confidence"],
+            candidate["segmentation_score"]
+        )
+
+        matched_group = None
+        for group in groups:
+            if _same_plate_region(rectangle, group["rectangle"], iou_threshold):
+                matched_group = group
+                break
+
+        if matched_group is None:
+            groups.append({
+                "rectangle": rectangle,
+                "rank": rank,
+                "candidate": candidate,
+                "recognition": recognition
+            })
+        elif rank > matched_group["rank"]:
+            matched_group.update(
+                rectangle=rectangle,
+                rank=rank,
+                candidate=candidate,
+                recognition=recognition
+            )
+
+    plates = []
+    for group in groups:
+        recognition = group["recognition"]
+        candidate = group["candidate"]
+        plates.append({
+            "plate_number": recognition["plate_number"],
+            "raw_text": recognition["raw_text"],
+            "confidence": recognition["confidence"],
+            "is_valid_format": recognition["is_valid_format"],
+            "box": tuple(round(value, 1) for value in group["rectangle"]),
+            "segmentation_score": candidate["segmentation_score"],
+            "character_count": recognition["character_count"],
+            "enhancement_profile": candidate.get("enhancement_profile"),
+            "threshold_method": candidate.get("threshold_method"),
+            "threshold_parameters": candidate.get("threshold_parameters"),
+            "characters": recognition["characters"]
+        })
+
+    # One car has one plate, so identical texts from separate groups are the
+    # same plate seen through different segmentations. Keep the strongest.
+    unique = {}
+    for plate in plates:
+        key = plate["plate_number"]
+        if key not in unique or plate["confidence"] > unique[key]["confidence"]:
+            unique[key] = plate
+
+    plates = list(unique.values())
+    plates.sort(key=lambda plate: plate["box"][0])
+    return plates
+
+
+def log_plates_csv(image_name, plates, csv_path):
+    """Append one CSV row per detected plate (one car per line)."""
+    import csv
+    from datetime import datetime
+
+    csv_path = Path(csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+    timestamp = datetime.now().isoformat(timespec="seconds")
+
+    with csv_path.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        if write_header:
+            writer.writerow([
+                "timestamp", "image", "plate_index", "plate_number",
+                "confidence", "valid_format", "box_x1", "box_y1",
+                "box_x2", "box_y2"
+            ])
+        if not plates:
+            writer.writerow([timestamp, image_name, 0, "", 0.0, False,
+                             "", "", "", ""])
+        for index, plate in enumerate(plates, start=1):
+            x1, y1, x2, y2 = plate["box"]
+            writer.writerow([
+                timestamp, image_name, index, plate["plate_number"],
+                plate["confidence"], plate["is_valid_format"],
+                x1, y1, x2, y2
+            ])
+
+
+def evaluate_multi_plate_dataset(
+    ground_truth,
+    image_dir=DATASET_DIR,
+    *,
+    threshold_mode="reduced",
+    max_candidates=None,
+    csv_path=None
+):
+    """Score multi-plate output per plate.
+
+    ``ground_truth`` maps image name -> list of plate strings. Each predicted
+    plate is matched to the unused ground-truth plate with the smallest edit
+    distance, so one image with two cars is scored as two plates.
+    """
+    image_dir = Path(image_dir)
+    pairs = []
+    per_image = {}
+
+    for image_name, truths in ground_truth.items():
+        image = cv2.imread(str(image_dir / image_name))
+        if image is None:
+            per_image[image_name] = {"error": "Image could not be loaded."}
+            continue
+
+        plates = recognize_all_plates(
+            image, threshold_mode, max_candidates=max_candidates
+        )
+        if csv_path is not None:
+            log_plates_csv(image_name, plates, csv_path)
+
+        predicted = [plate["plate_number"] for plate in plates]
+        unused = list(predicted)
+        for truth in truths:
+            if unused:
+                best = min(unused, key=lambda text: edit_distance(
+                    _compact_plate_text(truth), _compact_plate_text(text)
+                ))
+                unused.remove(best)
+                pairs.append((truth, best))
+            else:
+                pairs.append((truth, ""))
+        for leftover in unused:
+            pairs.append(("", leftover))
+
+        per_image[image_name] = {
+            "ground_truth": list(truths),
+            "predicted": predicted
+        }
+
+    metrics = evaluate_plate_predictions(pairs)
+    metrics["per_image"] = per_image
+    return metrics
+
+
+# ==========================================
+# PERFORMANCE METRICS
+# ==========================================
+
+def _safe_divide(numerator, denominator):
+    return float(numerator) / float(denominator) if denominator else 0.0
+
+
+def compute_classification_metrics(
+    y_true, y_pred, labels=None, zero_division=0.0
+):
+    """Compute accuracy, precision, recall, F1 and per-class statistics.
+
+    Single-label multi-class metrics computed from the confusion matrix:
+    accuracy, per-class precision / recall / F1 (TP / (TP + FP), etc.),
+    macro-averaged and weighted-averaged precision, recall and F1, a per-class
+    table and the confusion matrix itself. No external machine-learning library
+    is required.
+    """
+    y_true = [str(value) for value in y_true]
+    y_pred = [str(value) for value in y_pred]
+
+    if len(y_true) != len(y_pred):
+        raise ValueError("y_true and y_pred must have the same length.")
+
+    if labels is None:
+        label_list = sorted(set(y_true) | set(y_pred))
+    else:
+        label_list = sorted({str(label) for label in labels})
+
+    total = len(y_true)
+    if total == 0:
+        return {
+            "accuracy": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "precision_macro": 0.0,
+            "recall_macro": 0.0,
+            "f1_macro": 0.0,
+            "precision_weighted": 0.0,
+            "recall_weighted": 0.0,
+            "f1_weighted": 0.0,
+            "support": 0,
+            "labels": label_list,
+            "per_class": {},
+            "confusion_matrix": [[0] * len(label_list)
+                                 for _ in label_list]
+        }
+
+    label_index = {label: index for index, label in enumerate(label_list)}
+    size = len(label_list)
+    matrix = np.zeros((size, size), dtype=np.int64)
+
+    for truth, prediction in zip(y_true, y_pred):
+        truth_index = label_index.get(truth)
+        prediction_index = label_index.get(prediction)
+        if truth_index is not None and prediction_index is not None:
+            matrix[truth_index, prediction_index] += 1
+
+    correct = int(np.trace(matrix))
+    accuracy = _safe_divide(correct, total)
+
+    per_class = {}
+    precisions = []
+    recalls = []
+    f1_scores = []
+    weights = []
+
+    for index, label in enumerate(label_list):
+        true_positive = int(matrix[index, index])
+        false_positive = int(matrix[:, index].sum()) - true_positive
+        false_negative = int(matrix[index, :].sum()) - true_positive
+        support = true_positive + false_negative
+        predicted_count = true_positive + false_positive
+
+        precision = _safe_divide(
+            true_positive, true_positive + false_positive
+        ) if (true_positive + false_positive) else zero_division
+        recall = _safe_divide(
+            true_positive, true_positive + false_negative
+        ) if support else zero_division
+        f1 = (
+            2.0 * precision * recall / (precision + recall)
+            if (precision + recall) > 0 else zero_division
+        )
+
+        per_class[label] = {
+            "precision": round(float(precision), 4),
+            "recall": round(float(recall), 4),
+            "f1_score": round(float(f1), 4),
+            "support": support,
+            "predicted": predicted_count
+        }
+
+        # Macro averages cover classes that actually occur in truth or
+        # prediction, so an explicit full alphabet does not dilute the score.
+        if support > 0 or predicted_count > 0:
+            precisions.append(precision)
+            recalls.append(recall)
+            f1_scores.append(f1)
+            weights.append(support)
+
+    macro_precision = float(np.mean(precisions)) if precisions else 0.0
+    macro_recall = float(np.mean(recalls)) if recalls else 0.0
+    macro_f1 = float(np.mean(f1_scores)) if f1_scores else 0.0
+
+    total_weight = float(sum(weights))
+    weighted_precision = (
+        float(np.average(precisions, weights=weights))
+        if total_weight > 0 else 0.0
+    )
+    weighted_recall = (
+        float(np.average(recalls, weights=weights))
+        if total_weight > 0 else 0.0
+    )
+    weighted_f1 = (
+        float(np.average(f1_scores, weights=weights))
+        if total_weight > 0 else 0.0
+    )
+
+    return {
+        "accuracy": round(accuracy, 4),
+        "precision": round(macro_precision, 4),
+        "recall": round(macro_recall, 4),
+        "f1_score": round(macro_f1, 4),
+        "precision_macro": round(macro_precision, 4),
+        "recall_macro": round(macro_recall, 4),
+        "f1_macro": round(macro_f1, 4),
+        "precision_weighted": round(weighted_precision, 4),
+        "recall_weighted": round(weighted_recall, 4),
+        "f1_weighted": round(weighted_f1, 4),
+        "support": int(total),
+        "labels": label_list,
+        "per_class": per_class,
+        "confusion_matrix": matrix.tolist()
+    }
+
+
+def edit_distance(sequence_a, sequence_b):
+    """Levenshtein edit distance between two strings (insert/delete/substitute)."""
+    sequence_a = str(sequence_a)
+    sequence_b = str(sequence_b)
+
+    if len(sequence_a) < len(sequence_b):
+        sequence_a, sequence_b = sequence_b, sequence_a
+
+    previous_row = list(range(len(sequence_b) + 1))
+
+    for row_index, char_a in enumerate(sequence_a, start=1):
+        current_row = [row_index]
+        for column_index, char_b in enumerate(sequence_b, start=1):
+            deletion = previous_row[column_index] + 1
+            insertion = current_row[column_index - 1] + 1
+            substitution = previous_row[column_index - 1] + (
+                0 if char_a == char_b else 1
+            )
+            current_row.append(min(deletion, insertion, substitution))
+        previous_row = current_row
+
+    return previous_row[-1]
+
+
+def align_sequences(ground_truth, prediction):
+    """Align two strings with edit distance and return matched/substituted pairs.
+
+    Insertions in the prediction (prediction longer) and deletions (ground
+    truth longer) are not returned because they have no counterpart. This is
+    used to obtain per-character true/predicted pairs for the confusion matrix.
+    """
+    ground_truth = str(ground_truth)
+    prediction = str(prediction)
+    rows = len(ground_truth) + 1
+    columns = len(prediction) + 1
+
+    distance = np.zeros((rows, columns), dtype=np.int32)
+    distance[:, 0] = np.arange(rows)
+    distance[0, :] = np.arange(columns)
+
+    for row in range(1, rows):
+        for column in range(1, columns):
+            cost = 0 if ground_truth[row - 1] == prediction[column - 1] else 1
+            distance[row, column] = min(
+                distance[row - 1, column] + 1,
+                distance[row, column - 1] + 1,
+                distance[row - 1, column - 1] + cost
+            )
+
+    pairs = []
+    row, column = rows - 1, columns - 1
+
+    while row > 0 and column > 0:
+        cost = 0 if ground_truth[row - 1] == prediction[column - 1] else 1
+        if distance[row, column] == distance[row - 1, column - 1] + cost:
+            pairs.append((ground_truth[row - 1], prediction[column - 1]))
+            row -= 1
+            column -= 1
+        elif distance[row, column] == distance[row - 1, column] + 1:
+            row -= 1
+        else:
+            column -= 1
+
+    pairs.reverse()
+    return pairs
+
+
+def evaluate_plate_predictions(plate_pairs):
+    """Evaluate plate-level predictions against ground-truth plate strings.
+
+    Parameters
+    ----------
+    plate_pairs : iterable of (ground_truth, prediction)
+        Plate strings such as ``("WEN 5049", "WEN 5049")``. Spaces and case are
+        normalised before comparison.
+
+    Returns
+    -------
+    dict
+        * ``accuracy`` / ``plate_accuracy``: fraction of plates recognised
+          exactly (all characters correct).
+        * ``precision``: character-level micro precision, i.e. matched
+          characters divided by all predicted characters.
+        * ``recall``: character-level micro recall, i.e. matched characters
+          divided by all ground-truth characters.
+        * ``f1_score``: harmonic mean of character precision and recall.
+        * ``character_accuracy``: matched characters / ground-truth characters.
+        * ``per_character``: per-class precision / recall / F1 / confusion
+          matrix computed from the aligned character pairs.
+        * ``details``: per-plate comparison rows.
+    """
+    rows = []
+    total_ground_truth_characters = 0
+    total_predicted_characters = 0
+    total_matched_characters = 0
+    exact_matches = 0
+
+    aligned_true = []
+    aligned_predicted = []
+
+    for ground_truth, prediction in plate_pairs:
+        truth_text = _compact_plate_text(ground_truth)
+        prediction_text = _compact_plate_text(prediction)
+
+        distance = edit_distance(truth_text, prediction_text)
+
+        correct = normalize_plate_string(ground_truth) == (
+            normalize_plate_string(prediction)
+        ) and bool(truth_text)
+
+        # Align the two strings and count exact character matches. Insertions
+        # and deletions have no counterpart, so they never count as a match;
+        # this makes matches / predicted and matches / truth the character
+        # precision and recall respectively.
+        pairs = align_sequences(truth_text, prediction_text)
+        matched = 0
+        for truth_character, predicted_character in pairs:
+            aligned_true.append(truth_character)
+            aligned_predicted.append(predicted_character)
+            if truth_character == predicted_character:
+                matched += 1
+
+        exact_matches += int(correct)
+        total_ground_truth_characters += len(truth_text)
+        total_predicted_characters += len(prediction_text)
+        total_matched_characters += matched
+
+        rows.append({
+            "ground_truth": ground_truth,
+            "prediction": prediction,
+            "correct": bool(correct),
+            "edit_distance": int(distance),
+            "matched_characters": int(matched)
+        })
+
+    number_of_plates = len(rows)
+    plate_accuracy = _safe_divide(exact_matches, number_of_plates)
+    character_precision = _safe_divide(
+        total_matched_characters, total_predicted_characters
+    )
+    character_recall = _safe_divide(
+        total_matched_characters, total_ground_truth_characters
+    )
+    character_f1 = (
+        2.0 * character_precision * character_recall
+        / (character_precision + character_recall)
+        if (character_precision + character_recall) > 0 else 0.0
+    )
+    character_accuracy = _safe_divide(
+        total_matched_characters, total_ground_truth_characters
+    )
+
+    per_character = compute_classification_metrics(
+        aligned_true, aligned_predicted,
+        labels=list(MALAYSIAN_PLATE_ALPHABET)
+    )
+
+    return {
+        "num_plates": number_of_plates,
+        "exact_matches": int(exact_matches),
+        "accuracy": round(plate_accuracy, 4),
+        "plate_accuracy": round(plate_accuracy, 4),
+        "precision": round(character_precision, 4),
+        "recall": round(character_recall, 4),
+        "f1_score": round(character_f1, 4),
+        "character_precision": round(character_precision, 4),
+        "character_recall": round(character_recall, 4),
+        "character_f1": round(character_f1, 4),
+        "character_accuracy": round(character_accuracy, 4),
+        "total_ground_truth_characters": int(total_ground_truth_characters),
+        "total_predicted_characters": int(total_predicted_characters),
+        "total_matched_characters": int(total_matched_characters),
+        "per_character": per_character,
+        "details": rows
+    }
+
+
+def _validation_font_entries():
+    fonts = _validation_fonts()
+    # Never validate on a font that also appears in the training list.
+    train_entries = set(_training_fonts())
+    unseen = [font for font in fonts if font not in train_entries]
+    return unseen or fonts
+
+
+def evaluate_character_classifier(
+    runtime_model=None,
+    *,
+    seed=DEFAULT_VALIDATION_SEED,
+    augmentations_per_glyph=DEFAULT_VALIDATION_AUGMENTATIONS
+):
+    """Evaluate the character classifier on unseen fonts (held-out validation).
+
+    Glyphs are synthesised from the fonts in ``VALIDATION_FONT_FILES`` which do
+    not take part in training, then perturbed with a different random seed.
+    Returns accuracy and macro / weighted precision, recall, F1, per-class
+    metrics and the confusion matrix.
+    """
+    runtime_model = runtime_model or _get_runtime_model()
+    fonts = _validation_font_entries()
+
+    start_time = perf_counter()
+    features, labels = build_glyph_dataset(
+        fonts,
+        seed=seed,
+        augmentations_per_glyph=augmentations_per_glyph
+    )
+    scores = _class_scores(features, runtime_model)
+    predictions = np.array(runtime_model["labels_list"])[
+        np.argmax(scores, axis=1)
+    ]
+
+    metrics = compute_classification_metrics(
+        labels.tolist(), predictions.tolist(),
+        labels=list(MALAYSIAN_PLATE_ALPHABET)
+    )
+    metrics.update({
+        "num_samples": int(len(labels)),
+        "validation_fonts": _font_names(fonts),
+        "num_validation_fonts": int(len(fonts)),
+        "validation_type": "unseen_fonts",
+        "evaluation_time": round(perf_counter() - start_time, 4)
+    })
+    return metrics
+
+
+def evaluate_recognizer_on_dataset(
+    image_dir=DATASET_DIR,
+    ground_truth=DATASET_GROUND_TRUTH,
+    *,
+    threshold_mode="reduced",
+    max_candidates=None
+):
+    """Run end-to-end plate recognition on labelled images and score it.
+
+    Every image in ``ground_truth`` is processed with
+    ``recognize_plate_image``; the predicted plate strings are compared with
+    the ground-truth strings using ``evaluate_plate_predictions``.
+    ``max_candidates`` is forwarded to ``recognize_plate_image`` to bound the
+    runtime on cluttered images.
+    """
+    image_dir = Path(image_dir)
+    predictions = []
+    errors = {}
+    perf = {}
+
+    for image_name, truth in ground_truth.items():
+        image_path = image_dir / image_name
+        image = cv2.imread(str(image_path))
+        if image is None:
+            errors[image_name] = "Image could not be loaded."
+            continue
+
+        start_time = perf_counter()
+        best = recognize_plate_image(
+            image,
+            threshold_mode=threshold_mode,
+            max_candidates=max_candidates
+        )
+        perf[image_name] = round(perf_counter() - start_time, 3)
+
+        if best is None:
+            prediction = ""
+            confidence = 0.0
+            character_result = None
+            parameters = None
+        else:
+            recognition = best["recognition_result"]
+            prediction = recognition["plate_number"]
+            confidence = recognition["confidence"]
+            character_result = recognition["characters"]
+            parameters = {
+                "enhancement_profile": best.get("enhancement_profile"),
+                "threshold_method": best.get("threshold_method"),
+                "threshold_parameters": best.get("threshold_parameters"),
+                "segmentation_score": best.get("segmentation_score")
+            }
+
+        predictions.append({
+            "image": image_name,
+            "ground_truth": truth,
+            "prediction": prediction,
+            "confidence": confidence,
+            "processing_time": perf[image_name],
+            "parameters": parameters,
+            "character_results": character_result
+        })
+
+    metrics = evaluate_plate_predictions([
+        (row["ground_truth"], row["prediction"]) for row in predictions
+    ])
+
+    for row, detail in zip(predictions, metrics["details"]):
+        detail["image"] = row["image"]
+        detail["confidence"] = row["confidence"]
+        detail["processing_time"] = row["processing_time"]
+        detail["parameters"] = row["parameters"]
+
+    metrics["predictions"] = predictions
+    metrics["errors"] = errors
+    metrics["threshold_mode"] = threshold_mode
+    metrics["max_candidates"] = max_candidates
+    return metrics
+
+
+# ==========================================
+# REPORT PRINTING
+# ==========================================
+
+def format_metrics_report(metrics, title="Recognition Performance"):
+    lines = [
+        "=" * 60,
+        title,
+        "=" * 60,
+    ]
+
+    if "num_samples" in metrics:
+        lines.append(f"Validation samples : {metrics['num_samples']}")
+        lines.append(
+            f"Validation fonts   : {metrics.get('num_validation_fonts', 0)}"
+        )
+        if metrics.get("validation_fonts"):
+            lines.append(
+                "Unseen fonts       : "
+                + ", ".join(metrics["validation_fonts"])
+            )
+
+    if "num_plates" in metrics:
+        lines.append(f"Plates evaluated   : {metrics['num_plates']}")
+        lines.append(
+            f"Exact matches      : {metrics['exact_matches']}"
+        )
+
+    lines.extend([
+        f"Accuracy           : {metrics['accuracy']:.4f}",
+        f"Precision          : {metrics['precision']:.4f}",
+        f"Recall             : {metrics['recall']:.4f}",
+        f"F1-score           : {metrics['f1_score']:.4f}",
+    ])
+
+    if "precision_weighted" in metrics:
+        lines.append(
+            f"Precision (weighted): {metrics['precision_weighted']:.4f}"
+        )
+        lines.append(
+            f"Recall (weighted)   : {metrics['recall_weighted']:.4f}"
+        )
+        lines.append(
+            f"F1-score (weighted) : {metrics['f1_weighted']:.4f}"
+        )
+
+    if "character_precision" in metrics:
+        lines.append(
+            f"Character precision : {metrics['character_precision']:.4f}"
+        )
+        lines.append(
+            f"Character recall    : {metrics['character_recall']:.4f}"
+        )
+        lines.append(
+            f"Character F1-score  : {metrics['character_f1']:.4f}"
+        )
+        lines.append(
+            f"Character accuracy  : {metrics['character_accuracy']:.4f}"
+        )
+
+    if metrics.get("details"):
+        lines.append("")
+        lines.append("Per-plate results:")
+        for row in metrics["details"]:
+            image_name = row.get("image", "")
+            status = "CORRECT" if row["correct"] else "WRONG"
+            lines.append(
+                f"  {image_name:<12} truth={row['ground_truth']:<10} "
+                f"pred={row['prediction']:<10} "
+                f"edit_distance={row['edit_distance']} [{status}]"
+            )
+
+    lines.append("=" * 60)
+    return "\n".join(lines)
+
+
+def print_metrics_report(metrics, title="Recognition Performance"):
+    report = format_metrics_report(metrics, title)
+    print(report)
+    return report
+
+
+# ==========================================
+# COMMAND LINE DEMO / EVALUATION
+# ==========================================
+
+def _parse_command_line():
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Train/evaluate the Malaysian plate character recogniser."
+        )
+    )
+    parser.add_argument(
+        "--retrain", action="store_true",
+        help="Rebuild the synthetic training cache before evaluating."
+    )
+    parser.add_argument(
+        "--dataset", action="store_true",
+        help="Also run end-to-end recognition on the labelled dataset images."
+    )
+    parser.add_argument(
+        "--threshold-mode", default="reduced",
+        choices=("reduced", "full"),
+        help="Threshold search mode used for dataset evaluation."
+    )
+    parser.add_argument(
+        "--max-candidates", type=int, default=60,
+        help="Candidate cap per image during dataset evaluation."
+    )
+    parser.add_argument(
+        "--demo", action="store_true",
+        help="Recognise a single plate image and print the plate string."
+    )
+    parser.add_argument(
+        "--multi", action="store_true",
+        help="Detect every plate per image and log each one to a CSV file."
+    )
+    parser.add_argument(
+        "--log", default=str(Path(__file__).resolve().parent.parent
+                             / "outputs" / "plate_log.csv"),
+        help="CSV file for --multi results (appended, one row per plate)."
+    )
+    parser.add_argument(
+        "image", nargs="?",
+        help="Optional plate image used with --demo or --multi."
+    )
+    return parser.parse_args()
+
+
+def main():
+    options = _parse_command_line()
+
+    model_info = train_recognition_model(
+        force_retrain=options.retrain, verbose=True
+    )
+    print(
+        f"Glyph classifier: {model_info['samples']} samples, "
+        f"{len(model_info['fonts'])} fonts, "
+        f"loaded_from_cache={model_info['loaded_from_cache']}, "
+        f"training_time={model_info['training_time']:.2f}s"
+    )
+
+    validation_metrics = evaluate_character_classifier()
+    print_metrics_report(
+        validation_metrics,
+        "Character Classification (unseen validation fonts)"
+    )
+
+    if options.dataset:
+        dataset_metrics = evaluate_recognizer_on_dataset(
+            threshold_mode=options.threshold_mode,
+            max_candidates=options.max_candidates
+        )
+        print_metrics_report(
+            dataset_metrics,
+            "End-to-End Plate Recognition (dataset images)"
+        )
+
+    if options.multi:
+        multi_metrics = evaluate_multi_plate_dataset(
+            DATASET_MULTI_GROUND_TRUTH,
+            threshold_mode=options.threshold_mode,
+            max_candidates=options.max_candidates,
+            csv_path=options.log
+        )
+        print("\nMulti-plate results (per plate):")
+        for image_name, info in multi_metrics["per_image"].items():
+            print(f"  {image_name}: truth={info.get('ground_truth')} "
+                  f"predicted={info.get('predicted', info.get('error'))}")
+        print(f"Plate accuracy : {multi_metrics['accuracy']:.4f}")
+        print(f"Precision      : {multi_metrics['precision']:.4f}")
+        print(f"Recall         : {multi_metrics['recall']:.4f}")
+        print(f"Log written to : {options.log}")
+
+    if options.demo or (options.image and not options.multi):
+        if not options.image:
+            raise SystemExit("Provide an image path when using --demo.")
+        image = cv2.imread(str(options.image))
+        if image is None:
+            raise SystemExit(f"Failed to load image: {options.image}")
+        best = recognize_plate_image(
+            image, threshold_mode=options.threshold_mode,
+            max_candidates=options.max_candidates
+        )
+        if best is None:
+            print("No plate candidate found.")
+        else:
+            result = best["recognition_result"]
+            print(f"Detected plate : {result['plate_number']}")
+            print(f"Raw text       : {result['raw_text']}")
+            print(f"Confidence     : {result['confidence']:.4f}")
+            print(
+                "Characters     : "
+                + " ".join(
+                    f"{item['character']}({item['confidence']:.2f})"
+                    for item in result["characters"]
+                )
+            )
+
+
+if __name__ == "__main__":
+    main()
