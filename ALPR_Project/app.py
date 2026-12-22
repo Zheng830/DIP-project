@@ -1,15 +1,14 @@
-from flask import Flask, render_template, request, jsonify
-from pathlib import Path
+"""
+Main entry point for the ALPR application.
 
-import cv2
-import numpy as np
-import base64
+The original application routes are kept in alpr_application.py.
+When this file is run directly, run_feature_gui registers the
+feature-extraction endpoint and display on the same Flask app.
+"""
 
-from modules.image_enhancement import (
-    gaussian_smoothing,
-    unsharp_masking
-)
+from alpr_application import *
 
+<<<<<<< HEAD
 from modules.colour_image_processing import (
     hsv_histogram_equalization
 )
@@ -1492,8 +1491,12 @@ def image_too_large(error):
 # ==========================================
 # RUN APPLICATION
 # ==========================================
+=======
+>>>>>>> 7f5043a90c8a8046d1ffca9db7a363cfbd383dfb
 
 if __name__ == "__main__":
+    # Register the feature-extraction GUI on the existing Flask app.
+    import run_feature_gui
 
     app.run(
         host="127.0.0.1",
