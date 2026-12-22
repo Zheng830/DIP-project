@@ -1,0 +1,101 @@
+truth,prediction,correct,edit_distance
+JLR 9405,NVL,False,7
+QTQ 2973,NJL,False,7
+JFA 5004,164,False,6
+WC 8763 L,4L1,False,7
+JTC 6464,LJF 1,False,7
+PRR 2967,1Q0,False,7
+JKW 9166,JJL,False,6
+JPV 8568,4H52,False,6
+JLW 3604,JJJ,False,6
+JWT 9605,4VJ,False,7
+JYG 1928,,False,7
+BJA 3881,,False,7
+JUC 6841,FLL 4,False,6
+JTX 2685,133,False,7
+WUB 8635,PL 6,False,6
+JWB 8214,,False,7
+QAB 9755 L,JFH,False,8
+QM 8288 C,GFJ,False,7
+WYD 5337,2FJ,False,7
+WEX 282,E 26,False,4
+W 921 M,73L,False,5
+WXH 886,HYJ,False,5
+QM 8288 R,111,False,7
+BSG 6894,ELFE,False,7
+AJY 9169,,False,7
+ALR 1008,,False,7
+WB 2744 A,,False,7
+QCR 5150,,False,7
+MDW 5178,,False,7
+BLB 6575,FFG,False,7
+WXX 238,T1L,False,6
+MDL 9890,KYA,False,7
+JYD 9828,,False,7
+SU 5718 H,H44F,False,7
+JSN 5963,,False,7
+JYG 8187,,False,7
+QAA 2053 V,,False,8
+NDQ 6726,LV 1,False,7
+DFK 6984,24S,False,7
+SAB 6165 V,CJ1LJ,False,7
+AKP 7577,LJ 4,False,7
+MDT 2265,QP 1,False,7
+VMJ 7132,,False,7
+MAL 5357,,False,7
+SMM 3111,HFT,False,7
+NDB 4391,,False,7
+DR 4445,14G,False,5
+MEC 5958,,False,7
+ST 7859 Y,FHG,False,7
+MCB 4184,TFM,False,7
+MDP 8865,KY 1,False,7
+MDB 4967,E1V,False,7
+MAR 5006,J4S,False,7
+VCT 9264,,False,7
+VDK 8639,,False,7
+VBR 2625,,False,7
+WC 5763 R,,False,7
+AKQ 206,,False,6
+VBV 1951,,False,7
+VCF 2025,,False,7
+AJU 4818,,False,7
+RT 9212,,False,6
+VAT 6458,,False,7
+PMU 4951,,False,7
+VCT 9264,,False,7
+DEB 70,,False,5
+WQA 2997,,False,7
+SAB 1633 C,,False,8
+PMP 9680,,False,7
+VBM 6529,,False,7
+PPB 9036,,False,7
+HBA 8597,,False,7
+HJA 8055,,False,7
+HWC 6057,,False,7
+HWD 2222,,False,7
+WQA 8667,,False,7
+HWE 9,,False,4
+JCD 8688,,False,7
+JUX 6763,,False,7
+KV 2308 A,,False,7
+PEN 15,,False,5
+MCV 2151,,False,7
+BB 888,,False,5
+GT 1,,False,3
+A 1,,False,2
+DAU 581,,False,6
+PLK 6392,,False,7
+PLQ 3833,P4F,False,6
+PNG 6329,,False,7
+QL 2,,False,3
+SA 7893 K,,False,7
+SB 6863 D,,False,7
+SL 3A,,False,4
+ST 5555 R,WA 4,False,7
+NCL 4597,,False,7
+WKK 9830,,False,7
+WKW 3556,,False,7
+WPD 3836,,False,7
+ZD 7609,,False,6
+ZL 8115,,False,6

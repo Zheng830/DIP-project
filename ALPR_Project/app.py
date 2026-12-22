@@ -36,7 +36,7 @@ from modules.recognition_search import (
 )
 
 from modules.image_pattern_recognition import (
-    recognize_all_plates,
+    recognize_plate_image,
     log_plates_csv
 )
 
@@ -1361,12 +1361,31 @@ def multiplate_processing():
 
         start_time = perf_counter()
 
-        plates = recognize_all_plates(
+        best = recognize_plate_image(
             image,
             threshold_mode="reduced"
         )
 
         processing_time = perf_counter() - start_time
+
+        plates = []
+
+        if best is not None:
+
+            box = np.asarray(best["plate_candidate"]["box"]).reshape(-1, 2)
+            x1, y1 = box.min(axis=0)
+            x2, y2 = box.max(axis=0)
+            recognition = best["recognition_result"]
+
+            plates.append({
+                "plate_number": recognition["plate_number"],
+                "raw_text": recognition["raw_text"],
+                "confidence": recognition["confidence"],
+                "is_valid_format": recognition["is_valid_format"],
+                "box": (float(x1), float(y1), float(x2), float(y2)),
+                "character_count": recognition["character_count"],
+                "characters": recognition["characters"]
+            })
 
         image_name = request.files["image"].filename or "upload"
 
@@ -1382,7 +1401,7 @@ def multiplate_processing():
 
             cv2.putText(
                 annotated,
-                f"{index}: {plate['plate_number']}",
+                plate["plate_number"],
                 (x1, max(30, y1 - 12)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1.0,

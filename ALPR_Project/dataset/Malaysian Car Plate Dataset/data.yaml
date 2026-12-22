@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 2
+names: ['car', 'car plate']
+
+roboflow:
+  workspace: fyp-qafll
+  project: labeling-opein
+  version: 9
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/fyp-qafll/labeling-opein/dataset/9

@@ -1,0 +1,101 @@
+index,crop,plate_text
+1,valid\crops\20251123_135819_jpg.rf.9fcee287226ee7fce9dad4f255f9aa06_plate1.png,JLR 9405
+2,valid\crops\20251123_135844_jpg.rf.7c426bd4fc94cf1a248fc284e26e8268_plate1.png,QTQ 2973
+3,valid\crops\20251123_135951_jpg.rf.513bd8917161d6b559c330d4edbc5b74_plate1.png,JFA 5004
+4,valid\crops\20251123_135955_jpg.rf.3c0198c71723a9b01116a7fbaad5ed26_plate1.png,WC 8763 L
+5,valid\crops\20251123_140016_jpg.rf.fe9ca3151723706aacd700f8914dbe3d_plate1.png,JTC 6464
+6,valid\crops\20251123_140022_jpg.rf.a80a92883923515d9a13fc889bdca4bb_plate1.png,PRR 2967
+7,valid\crops\20251123_140045_jpg.rf.1c00dcbf7d4881df1175c1ea179bda61_plate1.png,JKW 9166
+8,valid\crops\20251123_140108_jpg.rf.bf2ecd50f0ffb09f5e31288d70471e4e_plate1.png,JPV 8568
+9,valid\crops\20251123_140125_jpg.rf.ec59dcf493dfdfa09d8519b03d2e5925_plate1.png,JLW 3604
+10,valid\crops\20251123_140413_jpg.rf.40b70a7a3d631040982e5f02cca74ccb_plate1.png,JWT 9605
+11,valid\crops\20251123_140616_jpg.rf.5567eec0cfbcc26cd42f11f6e88796a1_plate1.png,JYG 1928
+12,valid\crops\20251123_140620_jpg.rf.6685f976e779da0fbaddd8af33174699_plate1.png,BJA 3881
+13,valid\crops\20251123_140623_jpg.rf.76b45b6f4d5c479fc97fb8de62574cb9_plate1.png,JUC 6841
+14,valid\crops\20251123_140713_jpg.rf.63252eba51cde31964817f7eafec65b4_plate1.png,JTX 2685
+15,valid\crops\20251123_140904_jpg.rf.6a049c8118204be9a61adfca8a48f495_plate1.png,WUB 8635
+16,valid\crops\20251123_140907_jpg.rf.c650469ad33cdffe6f23eaf54be2b4b0_plate1.png,JWB 8214
+17,valid\crops\20251123_140907_jpg.rf.c650469ad33cdffe6f23eaf54be2b4b0_plate2.png,QAB 9755 L
+18,valid\crops\20251123_140936_jpg.rf.c3851c1044d1099902ef3993aef28bb4_plate1.png,QM 8288 C
+19,valid\crops\20251123_141028_jpg.rf.b3f6845df782cdb42ff8d54d41b5192d_plate1.png,WYD 5337
+20,valid\crops\20251123_141050_jpg.rf.323b09f95e21d4a28ad7bd0cf13257fa_plate1.png,WEX 282
+21,valid\crops\20251123_141053_jpg.rf.5aee566c77a6aa458f82e5d1096de438_plate1.png,W 921 M
+22,valid\crops\20251123_141131_jpg.rf.351eea649ac0d1ec5457c873568b7c1e_plate1.png,WXH 886
+23,valid\crops\20251123_141221_jpg.rf.d5aaa7441c6e3ec63d178d4f4a819491_plate1.png,QM 8288 R
+24,valid\crops\20251123_141228_jpg.rf.d9abc818dd82f1cf4c3fdb1fe8b22483_plate1.png,BSG 6894
+25,valid\crops\20251124_151039_jpg.rf.bbbf1e1e3b953daacc40b666764c205d_plate1.png,AJY 9169
+26,valid\crops\20251124_151039_jpg.rf.bbbf1e1e3b953daacc40b666764c205d_plate2.png,ALR 1008
+27,valid\crops\20251124_151101_jpg.rf.d7afa2ac10f47f7d7a1b775b4ef0ee1c_plate1.png,WB 2744 A
+28,valid\crops\20251124_151116_jpg.rf.58ec80ae7afc37bf14115b5fe39afc69_plate1.png,QCR 5150
+30,valid\crops\20251124_151351_jpg.rf.5a9912803cfddd87ae8aba70896a2f5c_plate1.png,MDW 5178
+31,valid\crops\20251124_151351_jpg.rf.5a9912803cfddd87ae8aba70896a2f5c_plate2.png,BLB 6575
+32,valid\crops\20251124_151537_jpg.rf.4e5e55063515ed8e331a460430671da5_plate1.png,WXX 238
+33,valid\crops\20251128_122416_jpg.rf.2fe935832ce7692fec8eec1b5c656a52_plate1.png,MDL 9890
+34,valid\crops\20251128_124753_jpg.rf.4a954bf3b30f8ba4899332b546071ea6_plate1.png,JYD 9828
+36,valid\crops\20251128_144534_jpg.rf.30f7ed333a68ba9a639d6cbc89628c71_plate1.png,SU 5718 H
+37,valid\crops\20251201_201123_jpg.rf.f7aed44126644eb0c59074d74fbf7c19_plate1.png,JSN 5963
+38,valid\crops\20251201_201123_jpg.rf.f7aed44126644eb0c59074d74fbf7c19_plate2.png,JYG 8187
+39,valid\crops\20251201_201556_jpg.rf.6461c144d43845781405c4b4dab745e5_plate1.png,QAA 2053 V
+40,valid\crops\20260113_170425_jpg.rf.30e53cf36f455f975ed4de1855721e2b_plate1.png,NDQ 6726
+41,valid\crops\20260113_170750_jpg.rf.bf79acb4889d94df82a024a23a03556b_plate1.png,DFK 6984
+42,valid\crops\20260113_170806_jpg.rf.2fa3e1ff339668e47aa9289711d86559_plate1.png,SAB 6165 V
+43,valid\crops\20260113_170811_jpg.rf.82f9645cec6266009432ad0d37d01af6_plate1.png,AKP 7577
+44,valid\crops\20260113_170835_jpg.rf.47ff9f839e1518ca04600bdcaf84db4a_plate1.png,MDT 2265
+45,valid\crops\20260113_170847_jpg.rf.40e1597e4787f1e9b5d43b31a9f89908_plate1.png,VMJ 7132
+46,valid\crops\20260113_170907_jpg.rf.4abbac45c234726a6b129fafc275c733_plate1.png,MAL 5357
+47,valid\crops\20260113_171152_jpg.rf.79d0590aa8f2fd877a8be3e5d8f8144e_plate1.png,SMM 3111
+48,valid\crops\20260113_171251_jpg.rf.bbbd6f68bb2ecc78110c65a8f28596a6_plate1.png,NDB 4391
+49,valid\crops\20260113_202131_jpg.rf.0e4f1279937ed6e1497346decd057071_plate1.png,DR 4445
+50,valid\crops\20260113_202331_jpg.rf.2f26bef30a174606d989c850608515dc_plate1.png,MEC 5958
+51,valid\crops\20260113_202410_jpg.rf.e8cf119548596b344a1b7839087c47b8_plate1.png,ST 7859 Y
+52,valid\crops\20260113_202517_jpg.rf.2b64fc56332adacb83f2173ba0205f34_plate1.png,MCB 4184
+53,valid\crops\20260113_202534_jpg.rf.0ccb4b5dd232c22f8f95061ed0b512cb_plate1.png,MDP 8865
+54,valid\crops\20260113_204211_jpg.rf.6b4437f6787ad98161b240b3299e5468_plate1.png,MDB 4967
+55,valid\crops\20260113_204221_jpg.rf.84de99cc399b40e01bc20cf1a5c7b097_plate1.png,MAR 5006
+56,valid\crops\248b04ae-38f2-4ece-be6f-216aa6218c2e_jpg.rf.b249102e15d4b238daa16a5e502bb9d8_plate1.png,VCT 9264
+57,valid\crops\33f48b10-37ec-4e83-b9d9-c25a83da84b0_jpg.rf.63a828d990f8fe7847bc594519be281a_plate1.png,VDK 8639
+58,valid\crops\3b66b3ed-349f-4d1c-9861-f6a7c2065a80_jpg.rf.8ebd55da6811ca50df5bfd0d7172f95c_plate1.png,VBR 2625
+59,valid\crops\408a8b3f-89b0-431d-b409-ed8264e258a9_jpg.rf.543cb1f0039c7042464172a68ae6cab6_plate1.png,WC 5763 R
+60,valid\crops\42d42e03-94fa-4263-af0f-de0358cc75ce_jpg.rf.4a86460afc164aafb327bba2ffd9057e_plate1.png,AKQ 206
+61,valid\crops\48c8cee4-4a13-469d-87d9-7cf2dd4c3a24_jpg.rf.bce66350bfde8d4166a040412c2ba471_plate1.png,VBV 1951
+62,valid\crops\4b0f4bd3-659f-4c2e-bddd-79a0e1abc261_jpg.rf.4c55d9ab1a2f85c1001e747573344a4f_plate1.png,VCF 2025
+63,valid\crops\5415fdcd-a03d-4ef8-9f32-5acbf8a9dc7e_jpg.rf.df6dfe4b0196582a1c1be1aec55aefcd_plate1.png,AJU 4818
+64,valid\crops\751d6f7a-743b-4619-9fa2-edf22f682c39_jpg.rf.303b2ded0d3abf063bd4e0689a90c626_plate1.png,RT 9212
+65,valid\crops\7666a2ba-18c2-4a00-ba8d-015cf20cbf7e_jpg.rf.71a348ee294b0fff8f9b5835d5c6ff7e_plate1.png,VAT 6458
+66,valid\crops\9478b4e0-583c-4dd0-bc24-1969fcabfdf0_jpg.rf.8d158feb9ce46156f0a6cdac19c9fb62_plate1.png,PMU 4951
+67,valid\crops\abbb718d-f9e1-45d9-9245-3f0c5b4249fb_jpg.rf.2bfc0cdbdf5952b6b206206117cf0a47_plate1.png,VCT 9264
+68,valid\crops\carplate20_jpg.rf.2e98f96a07551de0fe8499d1ef005cf9_plate1.png,DEB 70
+69,valid\crops\carplate3_jpg.rf.d37aab61611cb8c0072d17f69d1576cd_plate1.png,WQA 2997
+70,valid\crops\carplate9_jpg.rf.9a59f2941cd956e4c9fd16d85a2ef345_plate1.png,SAB 1633 C
+71,valid\crops\ccd91cda-bb54-4aa3-8fa7-352c37709b56_jpg.rf.bf38cffaa3790bc23710d6b05c4f105a_plate1.png,PMP 9680
+72,valid\crops\d3ecc938-ac34-4a67-9643-664102db27f3_jpg.rf.7b075e845a50010d517c214bee9566b9_plate1.png,VBM 6529
+73,valid\crops\e4b5b220-2c54-402c-b428-bcd43973dfb5_jpg.rf.2f278f30c8407f54a224a42518813710_plate1.png,PPB 9036
+75,valid\crops\HBA8597_jpg.rf.ccf94507ec723fb30cbcbc8f98b13a10_plate1.png,HBA 8597
+76,valid\crops\HJA8055_jpg.rf.e7ef538eb3684281c6d1cfa5271d0489_plate1.png,HJA 8055
+77,valid\crops\HWC6057_jpg.rf.420e3c93194699d840c1933eba953178_plate1.png,HWC 6057
+78,valid\crops\HWD2222_jpg.rf.0aa96f10e2089366fd1e9ba913aee367_plate1.png,HWD 2222
+79,valid\crops\HWE9_jpg.rf.86050f984de1d1a9268ce66db69b1a3d_plate1.png,WQA 8667
+80,valid\crops\HWE9_jpg.rf.86050f984de1d1a9268ce66db69b1a3d_plate2.png,HWE 9
+81,valid\crops\JCD8688_jpg.rf.0edcb8e1b4a294b48bfa6d2d028f9465_plate1.png,JCD 8688
+82,valid\crops\JUX6763_jpg.rf.d7bb096295a3a326c51bf6356a5c4199_plate1.png,JUX 6763
+83,valid\crops\KV2308A_jpg.rf.8bfc4c22cfe16b39f9601d0a8d5cd04f_plate1.png,KV 2308 A
+84,valid\crops\malaysia-custom-car-plates_28_jpeg_jpg.rf.58b016c4ff6a22b8c9be5954541fc2d6_plate1.png,PEN 15
+86,valid\crops\MCV2151_jpg.rf.1089b60878b3e3c7293042c70fcba3af_plate1.png,MCV 2151
+87,valid\crops\nombor-plate-kerata-serawak-dan-sabah_258_jpeg_jpg.rf.b3eaffbe8a71fca115d707253dc65082_plate1.png,BB 888
+88,valid\crops\nombor-plate-kereta-malaysia_34_jpeg_jpg.rf.3e32564e20e491d252d7aee27087399f_plate1.png,GT 1
+89,valid\crops\nombor-plate-kereta-malaysia_36_jpeg_jpg.rf.2927b5c409f3dcf55d3d851b470b50ed_plate1.png,A 1
+90,valid\crops\nombor-plate-kereta-malaysia_59_jpeg_jpg.rf.f549f21cd6d72049c893969bd7f9b1cb_plate1.png,DAU 581
+91,valid\crops\PLK6392_jpg.rf.40ffcd8bb73e7ac0f154fd6913458329_plate1.png,PLK 6392
+92,valid\crops\PLQ3833_jpg.rf.5f6ad9a68d65d1c45dfd77e531327765_plate1.png,PLQ 3833
+93,valid\crops\PNG6329_jpg.rf.cea054b5cfd4623eee5684538283fa29_plate1.png,PNG 6329
+94,valid\crops\QL2_jpg.rf.0734de308b6f2d8c808e0f2714829ff1_plate1.png,QL 2
+95,valid\crops\SA7893K-1-_jpg.rf.111b0964a8ff2180e50adae79e461f9e_plate1.png,SA 7893 K
+96,valid\crops\SB6863D_jpg.rf.9267eaf68cd86f2e3c86afbc6f31a80f_plate1.png,SB 6863 D
+97,valid\crops\SL3A_jpg.rf.eac7334fe251deb921392f016f3a4eca_plate1.png,SL 3A
+99,valid\crops\ST5555R_jpg.rf.8753e3f914807f2b9c7e8d0404a778d1_plate1.png,ST 5555 R
+100,valid\crops\WCL4597_jpg.rf.d6c9162f5737f530b73e33c17c396e60_plate1.png,NCL 4597
+101,valid\crops\WKK9830_jpg.rf.a0e4e5db1b17b6414cb12c546b7b4dd0_plate1.png,WKK 9830
+102,valid\crops\WKW3556_jpg.rf.b39210d41f88f390f3f299886dbe1856_plate1.png,WKW 3556
+103,valid\crops\WPD3836_jpg.rf.5f423376908746a47a674eec39adf4c9_plate1.png,WPD 3836
+104,valid\crops\ZD7609_jpg.rf.3fd0ca54c99cfcaaf3aa3a4d05ba84f4_plate1.png,ZD 7609
+105,valid\crops\ZL8115_jpg.rf.aa4c90f8c7d6de8053a4958a0064ea2a_plate1.png,ZL 8115
