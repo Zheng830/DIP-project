@@ -2187,4 +2187,226 @@ phoneLayout.addEventListener("change", () => {
     }
 });
 
+// ==========================================
+// MULTI-PLATE RECOGNITION
+// ==========================================
+
+const multiplateInput = document.getElementById("multiplate-input");
+const multiplateBrowse = document.getElementById("multiplate-browse");
+const multiplateRun = document.getElementById("multiplate-run");
+const multiplateName = document.getElementById("multiplate-name");
+const multiplateStatus = document.getElementById("multiplate-status");
+const multiplateResults = document.getElementById("multiplate-results");
+const multiplateAnnotated = document.getElementById("multiplate-annotated");
+const multiplateSummary = document.getElementById("multiplate-summary");
+const multiplateCards = document.getElementById("multiplate-cards");
+const multiplateLogBody = document.getElementById("multiplate-log-body");
+
+let multiplateFile = null;
+let multiplateRequestId = 0;
+
+function setMultiplateStatus(message, type = "") {
+    multiplateStatus.textContent = message;
+    multiplateStatus.className = type ? "processing-status " + type : "";
+}
+
+function createTextElement(tag, text, className = "") {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (className) {
+        element.className = className;
+    }
+    return element;
+}
+
+function renderMultiplatePlates(data) {
+
+    multiplateCards.replaceChildren();
+
+    if (data.plate_count === 0) {
+        multiplateSummary.textContent =
+            "No valid plate was found in this image.";
+    } else {
+        multiplateSummary.textContent =
+            data.plate_count + " plate(s) detected in " +
+            data.processing_time.toFixed(2) + " seconds.";
+    }
+
+    data.plates.forEach(plate => {
+
+        const card = document.createElement("div");
+        card.className = "plate-card";
+
+        card.appendChild(createTextElement(
+            "h3", "Car " + plate.index + ": " + plate.plate_number
+        ));
+
+        card.appendChild(createTextElement(
+            "p",
+            "Confidence " + (plate.confidence * 100).toFixed(1) + "%" +
+            " | Valid format: " + (plate.valid_format ? "yes" : "no") +
+            " | Characters: " + plate.character_count
+        ));
+
+        const characterLine = document.createElement("p");
+        plate.characters.forEach(item => {
+            characterLine.appendChild(createTextElement(
+                "span",
+                item.character + " (" +
+                (item.confidence * 100).toFixed(0) + "%) "
+            ));
+        });
+        card.appendChild(characterLine);
+
+        multiplateCards.appendChild(card);
+    });
+
+    multiplateResults.hidden = false;
+}
+
+async function loadMultiplateLog() {
+
+    try {
+
+        const response = await fetch("/api/multiplate/log");
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error("Log could not be loaded.");
+        }
+
+        multiplateLogBody.replaceChildren();
+
+        if (data.rows.length === 0) {
+            const row = document.createElement("tr");
+            row.appendChild(createTextElement(
+                "td", "No detections logged yet.", ""
+            ));
+            row.firstChild.colSpan = 5;
+            multiplateLogBody.appendChild(row);
+            return;
+        }
+
+        data.rows.forEach(item => {
+
+            const row = document.createElement("tr");
+
+            row.appendChild(createTextElement("td", item.timestamp));
+            row.appendChild(createTextElement("td", item.image));
+            row.appendChild(createTextElement(
+                "td", item.plate_number || "(none)"
+            ));
+            row.appendChild(createTextElement(
+                "td", item.confidence
+            ));
+            row.appendChild(createTextElement(
+                "td", item.valid_format === "True" ? "yes" : "no"
+            ));
+
+            multiplateLogBody.appendChild(row);
+        });
+
+    } catch (error) {
+
+        multiplateLogBody.replaceChildren();
+        const row = document.createElement("tr");
+        const cell = createTextElement(
+            "td", "Could not load the plate log."
+        );
+        cell.colSpan = 5;
+        row.appendChild(cell);
+        multiplateLogBody.appendChild(row);
+    }
+}
+
+multiplateBrowse.addEventListener("click", () => {
+    multiplateInput.click();
+});
+
+multiplateInput.addEventListener("change", () => {
+
+    const file = multiplateInput.files[0];
+    multiplateInput.value = "";
+
+    if (!file) {
+        return;
+    }
+
+    if (!allowedExtensions.includes(file.name.split(".").pop().toLowerCase())) {
+        setMultiplateStatus("Unsupported image format.", "error");
+        return;
+    }
+
+    if (file.size > 20 * 1024 * 1024) {
+        setMultiplateStatus("Image size must not exceed 20 MB.", "error");
+        return;
+    }
+
+    multiplateFile = file;
+    multiplateName.textContent = file.name;
+    multiplateRun.disabled = false;
+    setMultiplateStatus("");
+    multiplateResults.hidden = true;
+});
+
+multiplateRun.addEventListener("click", async () => {
+
+    if (!multiplateFile) {
+        setMultiplateStatus("Please choose an image first.", "error");
+        return;
+    }
+
+    const requestId = ++multiplateRequestId;
+    const currentFile = multiplateFile;
+
+    multiplateRun.disabled = true;
+    multiplateResults.hidden = true;
+    setMultiplateStatus(
+        "Scanning every plate candidate. This can take a few minutes on a large photo.",
+        "loading"
+    );
+
+    const formData = new FormData();
+    formData.append("image", currentFile);
+
+    try {
+
+        const response = await fetch("/api/multiplate", {
+            method: "POST",
+            body: formData
+        });
+
+        const data = await response.json();
+
+        if (requestId !== multiplateRequestId) {
+            return;
+        }
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.error || "Multi-plate processing failed.");
+        }
+
+        multiplateAnnotated.src = data.annotated_image;
+        renderMultiplatePlates(data);
+        setMultiplateStatus("Done. Results are logged below.", "success");
+        loadMultiplateLog();
+
+    } catch (error) {
+
+        if (requestId === multiplateRequestId) {
+            setMultiplateStatus(error.message, "error");
+        }
+
+    } finally {
+
+        if (requestId === multiplateRequestId) {
+            multiplateRun.disabled = false;
+        }
+    }
+});
+
+document.querySelector('[data-page="multiplate"]').addEventListener("click", () => {
+    loadMultiplateLog();
+});
+
 showPage(phoneLayout.matches ? "upload" : "dashboard");

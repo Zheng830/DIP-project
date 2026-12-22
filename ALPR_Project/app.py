@@ -35,7 +35,14 @@ from modules.recognition_search import (
     iter_recognition_candidates
 )
 
+from modules.image_pattern_recognition import (
+    recognize_all_plates,
+    log_plates_csv
+)
+
 from time import perf_counter
+
+import csv
 
 # ==========================================
 # APPLICATION INITIALIZATION
@@ -1337,6 +1344,116 @@ def manual_processing():
             )
 
         }), 500
+
+# ==========================================
+# MULTI-PLATE RECOGNITION API
+# ==========================================
+
+PLATE_LOG_PATH = OUTPUT_DIR / "plate_log.csv"
+
+
+@app.route("/api/multiplate", methods=["POST"])
+def multiplate_processing():
+
+    try:
+
+        image = read_uploaded_image()
+
+        start_time = perf_counter()
+
+        plates = recognize_all_plates(
+            image,
+            threshold_mode="reduced"
+        )
+
+        processing_time = perf_counter() - start_time
+
+        image_name = request.files["image"].filename or "upload"
+
+        log_plates_csv(image_name, plates, PLATE_LOG_PATH)
+
+        annotated = image.copy()
+
+        for index, plate in enumerate(plates, start=1):
+
+            x1, y1, x2, y2 = (int(value) for value in plate["box"])
+
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 4)
+
+            cv2.putText(
+                annotated,
+                f"{index}: {plate['plate_number']}",
+                (x1, max(30, y1 - 12)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (0, 255, 0),
+                3
+            )
+
+        return jsonify({
+
+            "success": True,
+
+            "plate_count": len(plates),
+
+            "processing_time": round(processing_time, 4),
+
+            "annotated_image": encode_image(annotated),
+
+            "plates": [
+
+                {
+                    "index": index,
+                    "plate_number": plate["plate_number"],
+                    "confidence": round(float(plate["confidence"]), 4),
+                    "valid_format": bool(plate["is_valid_format"]),
+                    "character_count": int(plate["character_count"]),
+                    "box": [round(float(value), 1) for value in plate["box"]],
+                    "characters": [
+                        {
+                            "character": item["character"],
+                            "confidence": round(float(item["confidence"]), 4)
+                        }
+                        for item in plate["characters"]
+                    ]
+                }
+                for index, plate in enumerate(plates, start=1)
+            ]
+
+        })
+
+    except ValueError as error:
+
+        return jsonify({
+
+            "success": False,
+            "error": str(error)
+
+        }), 400
+
+    except Exception:
+
+        app.logger.exception("Multi-plate processing failed.")
+
+        return jsonify({
+
+            "success": False,
+            "error": "Multi-plate processing failed. Check the server terminal."
+
+        }), 500
+
+
+@app.route("/api/multiplate/log", methods=["GET"])
+def multiplate_log():
+
+    if not PLATE_LOG_PATH.exists():
+        return jsonify({"success": True, "rows": []})
+
+    with PLATE_LOG_PATH.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+
+    return jsonify({"success": True, "rows": rows[-50:][::-1]})
+
 
 # ==========================================
 # UPLOAD SIZE ERROR

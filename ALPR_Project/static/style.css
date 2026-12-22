@@ -1526,3 +1526,53 @@ button:disabled {
         justify-self: center;
     }
 }
+
+/* MULTI-PLATE RECOGNITION PAGE */
+
+.action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.multiplate-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    margin-bottom: 16px;
+}
+
+.multiplate-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 12px;
+}
+
+.plate-card {
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+
+.plate-card h3 {
+    margin: 0 0 6px;
+}
+
+.table-wrapper {
+    overflow-x: auto;
+}
+
+.table-wrapper table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.table-wrapper th,
+.table-wrapper td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid #e5e7eb;
+}
