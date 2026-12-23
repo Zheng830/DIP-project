@@ -1527,7 +1527,7 @@ button:disabled {
     }
 }
 
-/* MULTI-PLATE RECOGNITION PAGE */
+/* SINGLE-PLATE RECOGNITION PAGE */
 
 .action-row {
     display: flex;
@@ -1537,7 +1537,7 @@ button:disabled {
     margin-top: 12px;
 }
 
-.multiplate-image {
+.singleplate-image {
     display: block;
     max-width: 100%;
     height: auto;
@@ -1545,7 +1545,7 @@ button:disabled {
     margin-bottom: 16px;
 }
 
-.multiplate-cards {
+.singleplate-cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 12px;

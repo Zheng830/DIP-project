@@ -51,8 +51,8 @@
                 Automatic Processing
             </button>
 
-            <button class="nav-item" data-page="multiplate">
-                Multi-Plate Recognition
+            <button class="nav-item" data-page="singleplate">
+                Single-Plate Recognition
             </button>
 
             <button class="nav-item" data-page="manual">
@@ -1100,38 +1100,38 @@
         </section>
 
 
-        <!-- EVALUATION -->
-        <section id="multiplate" class="page" hidden>
+        <!-- SINGLE-PLATE RECOGNITION -->
+        <section id="singleplate" class="page" hidden>
 
             <div class="content-panel">
-                <h2>Multi-Plate Recognition</h2>
+                <h2>Single-Plate Recognition</h2>
                 <p>
-                    Detect every plate in one image, read each plate separately,
-                    and log one row per car.
+                    Locate one plate in an image, read its characters, and log
+                    the recognised plate.
                 </p>
 
                 <div class="action-row">
-                    <input type="file" id="multiplate-input"
+                    <input type="file" id="singleplate-input"
                            accept=".jpg,.jpeg,.png,.bmp" hidden>
-                    <button class="outline-button" id="multiplate-browse" type="button">
+                    <button class="outline-button" id="singleplate-browse" type="button">
                         Choose image
                     </button>
-                    <button class="action-button" id="multiplate-run" type="button" disabled>
-                        Recognise all plates
+                    <button class="action-button" id="singleplate-run" type="button" disabled>
+                        Recognise plate
                     </button>
-                    <span id="multiplate-name">No image selected</span>
+                    <span id="singleplate-name">No image selected</span>
                 </div>
 
-                <p id="multiplate-status" role="status" aria-live="polite"></p>
+                <p id="singleplate-status" role="status" aria-live="polite"></p>
             </div>
 
-            <div class="content-panel" id="multiplate-results" hidden>
+            <div class="content-panel" id="singleplate-results" hidden>
                 <h2>Annotated image</h2>
-                <img id="multiplate-annotated" alt="Image with detected plates" class="multiplate-image">
+                <img id="singleplate-annotated" alt="Image with detected plate" class="singleplate-image">
 
-                <h2>Detected plates</h2>
-                <p id="multiplate-summary"></p>
-                <div id="multiplate-cards" class="multiplate-cards"></div>
+                <h2>Detected plate</h2>
+                <p id="singleplate-summary"></p>
+                <div id="singleplate-cards" class="singleplate-cards"></div>
             </div>
 
             <div class="content-panel">
@@ -1148,7 +1148,7 @@
                                 <th>Valid</th>
                             </tr>
                         </thead>
-                        <tbody id="multiplate-log-body">
+                        <tbody id="singleplate-log-body">
                             <tr><td colspan="5">No detections logged yet.</td></tr>
                         </tbody>
                     </table>

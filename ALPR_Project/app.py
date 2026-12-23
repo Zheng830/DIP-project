@@ -8,7 +8,6 @@ feature-extraction endpoint and display on the same Flask app.
 
 from alpr_application import *
 
-<<<<<<< HEAD
 from modules.colour_image_processing import (
     hsv_histogram_equalization
 )
@@ -1345,14 +1344,14 @@ def manual_processing():
         }), 500
 
 # ==========================================
-# MULTI-PLATE RECOGNITION API
+# SINGLE-PLATE RECOGNITION API
 # ==========================================
 
 PLATE_LOG_PATH = OUTPUT_DIR / "plate_log.csv"
 
 
-@app.route("/api/multiplate", methods=["POST"])
-def multiplate_processing():
+@app.route("/api/singleplate", methods=["POST"])
+def singleplate_processing():
 
     try:
 
@@ -1451,18 +1450,18 @@ def multiplate_processing():
 
     except Exception:
 
-        app.logger.exception("Multi-plate processing failed.")
+        app.logger.exception("Single-plate processing failed.")
 
         return jsonify({
 
             "success": False,
-            "error": "Multi-plate processing failed. Check the server terminal."
+            "error": "Single-plate processing failed. Check the server terminal."
 
         }), 500
 
 
-@app.route("/api/multiplate/log", methods=["GET"])
-def multiplate_log():
+@app.route("/api/singleplate/log", methods=["GET"])
+def singleplate_log():
 
     if not PLATE_LOG_PATH.exists():
         return jsonify({"success": True, "rows": []})
@@ -1491,8 +1490,6 @@ def image_too_large(error):
 # ==========================================
 # RUN APPLICATION
 # ==========================================
-=======
->>>>>>> 7f5043a90c8a8046d1ffca9db7a363cfbd383dfb
 
 if __name__ == "__main__":
     # Register the feature-extraction GUI on the existing Flask app.

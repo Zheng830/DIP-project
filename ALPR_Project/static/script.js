@@ -2188,26 +2188,26 @@ phoneLayout.addEventListener("change", () => {
 });
 
 // ==========================================
-// MULTI-PLATE RECOGNITION
+// SINGLE-PLATE RECOGNITION
 // ==========================================
 
-const multiplateInput = document.getElementById("multiplate-input");
-const multiplateBrowse = document.getElementById("multiplate-browse");
-const multiplateRun = document.getElementById("multiplate-run");
-const multiplateName = document.getElementById("multiplate-name");
-const multiplateStatus = document.getElementById("multiplate-status");
-const multiplateResults = document.getElementById("multiplate-results");
-const multiplateAnnotated = document.getElementById("multiplate-annotated");
-const multiplateSummary = document.getElementById("multiplate-summary");
-const multiplateCards = document.getElementById("multiplate-cards");
-const multiplateLogBody = document.getElementById("multiplate-log-body");
+const singleplateInput = document.getElementById("singleplate-input");
+const singleplateBrowse = document.getElementById("singleplate-browse");
+const singleplateRun = document.getElementById("singleplate-run");
+const singleplateName = document.getElementById("singleplate-name");
+const singleplateStatus = document.getElementById("singleplate-status");
+const singleplateResults = document.getElementById("singleplate-results");
+const singleplateAnnotated = document.getElementById("singleplate-annotated");
+const singleplateSummary = document.getElementById("singleplate-summary");
+const singleplateCards = document.getElementById("singleplate-cards");
+const singleplateLogBody = document.getElementById("singleplate-log-body");
 
-let multiplateFile = null;
-let multiplateRequestId = 0;
+let singleplateFile = null;
+let singleplateRequestId = 0;
 
-function setMultiplateStatus(message, type = "") {
-    multiplateStatus.textContent = message;
-    multiplateStatus.className = type ? "processing-status " + type : "";
+function setSingleplateStatus(message, type = "") {
+    singleplateStatus.textContent = message;
+    singleplateStatus.className = type ? "processing-status " + type : "";
 }
 
 function createTextElement(tag, text, className = "") {
@@ -2219,15 +2219,15 @@ function createTextElement(tag, text, className = "") {
     return element;
 }
 
-function renderMultiplatePlates(data) {
+function renderSingleplatePlates(data) {
 
-    multiplateCards.replaceChildren();
+    singleplateCards.replaceChildren();
 
     if (data.plate_count === 0) {
-        multiplateSummary.textContent =
+        singleplateSummary.textContent =
             "No valid plate was found in this image.";
     } else {
-        multiplateSummary.textContent =
+        singleplateSummary.textContent =
             data.plate_count + " plate(s) detected in " +
             data.processing_time.toFixed(2) + " seconds.";
     }
@@ -2238,7 +2238,7 @@ function renderMultiplatePlates(data) {
         card.className = "plate-card";
 
         card.appendChild(createTextElement(
-            "h3", "Car " + plate.index + ": " + plate.plate_number
+            "h3", "Plate: " + plate.plate_number
         ));
 
         card.appendChild(createTextElement(
@@ -2258,24 +2258,24 @@ function renderMultiplatePlates(data) {
         });
         card.appendChild(characterLine);
 
-        multiplateCards.appendChild(card);
+        singleplateCards.appendChild(card);
     });
 
-    multiplateResults.hidden = false;
+    singleplateResults.hidden = false;
 }
 
-async function loadMultiplateLog() {
+async function loadSingleplateLog() {
 
     try {
 
-        const response = await fetch("/api/multiplate/log");
+        const response = await fetch("/api/singleplate/log");
         const data = await response.json();
 
         if (!response.ok || !data.success) {
             throw new Error("Log could not be loaded.");
         }
 
-        multiplateLogBody.replaceChildren();
+        singleplateLogBody.replaceChildren();
 
         if (data.rows.length === 0) {
             const row = document.createElement("tr");
@@ -2283,7 +2283,7 @@ async function loadMultiplateLog() {
                 "td", "No detections logged yet.", ""
             ));
             row.firstChild.colSpan = 5;
-            multiplateLogBody.appendChild(row);
+            singleplateLogBody.appendChild(row);
             return;
         }
 
@@ -2303,66 +2303,66 @@ async function loadMultiplateLog() {
                 "td", item.valid_format === "True" ? "yes" : "no"
             ));
 
-            multiplateLogBody.appendChild(row);
+            singleplateLogBody.appendChild(row);
         });
 
     } catch (error) {
 
-        multiplateLogBody.replaceChildren();
+        singleplateLogBody.replaceChildren();
         const row = document.createElement("tr");
         const cell = createTextElement(
             "td", "Could not load the plate log."
         );
         cell.colSpan = 5;
         row.appendChild(cell);
-        multiplateLogBody.appendChild(row);
+        singleplateLogBody.appendChild(row);
     }
 }
 
-multiplateBrowse.addEventListener("click", () => {
-    multiplateInput.click();
+singleplateBrowse.addEventListener("click", () => {
+    singleplateInput.click();
 });
 
-multiplateInput.addEventListener("change", () => {
+singleplateInput.addEventListener("change", () => {
 
-    const file = multiplateInput.files[0];
-    multiplateInput.value = "";
+    const file = singleplateInput.files[0];
+    singleplateInput.value = "";
 
     if (!file) {
         return;
     }
 
     if (!allowedExtensions.includes(file.name.split(".").pop().toLowerCase())) {
-        setMultiplateStatus("Unsupported image format.", "error");
+        setSingleplateStatus("Unsupported image format.", "error");
         return;
     }
 
     if (file.size > 20 * 1024 * 1024) {
-        setMultiplateStatus("Image size must not exceed 20 MB.", "error");
+        setSingleplateStatus("Image size must not exceed 20 MB.", "error");
         return;
     }
 
-    multiplateFile = file;
-    multiplateName.textContent = file.name;
-    multiplateRun.disabled = false;
-    setMultiplateStatus("");
-    multiplateResults.hidden = true;
+    singleplateFile = file;
+    singleplateName.textContent = file.name;
+    singleplateRun.disabled = false;
+    setSingleplateStatus("");
+    singleplateResults.hidden = true;
 });
 
-multiplateRun.addEventListener("click", async () => {
+singleplateRun.addEventListener("click", async () => {
 
-    if (!multiplateFile) {
-        setMultiplateStatus("Please choose an image first.", "error");
+    if (!singleplateFile) {
+        setSingleplateStatus("Please choose an image first.", "error");
         return;
     }
 
-    const requestId = ++multiplateRequestId;
-    const currentFile = multiplateFile;
+    const requestId = ++singleplateRequestId;
+    const currentFile = singleplateFile;
 
-    multiplateRun.disabled = true;
-    multiplateResults.hidden = true;
-    setMultiplateStatus(
-        "Scanning every plate candidate. This can take a few minutes on a large photo.",
+    singleplateRun.disabled = true;
+    singleplateResults.hidden = true;
+    setSingleplateStatus(
+        "Scanning plate candidates. This can take a minute on a large photo.",
         "loading"
     );
 
@@ -2371,42 +2371,42 @@ multiplateRun.addEventListener("click", async () => {
 
     try {
 
-        const response = await fetch("/api/multiplate", {
+        const response = await fetch("/api/singleplate", {
             method: "POST",
             body: formData
         });
 
         const data = await response.json();
 
-        if (requestId !== multiplateRequestId) {
+        if (requestId !== singleplateRequestId) {
             return;
         }
 
         if (!response.ok || !data.success) {
-            throw new Error(data.error || "Multi-plate processing failed.");
+            throw new Error(data.error || "Single-plate processing failed.");
         }
 
-        multiplateAnnotated.src = data.annotated_image;
-        renderMultiplatePlates(data);
-        setMultiplateStatus("Done. Results are logged below.", "success");
-        loadMultiplateLog();
+        singleplateAnnotated.src = data.annotated_image;
+        renderSingleplatePlates(data);
+        setSingleplateStatus("Done. Results are logged below.", "success");
+        loadSingleplateLog();
 
     } catch (error) {
 
-        if (requestId === multiplateRequestId) {
-            setMultiplateStatus(error.message, "error");
+        if (requestId === singleplateRequestId) {
+            setSingleplateStatus(error.message, "error");
         }
 
     } finally {
 
-        if (requestId === multiplateRequestId) {
-            multiplateRun.disabled = false;
+        if (requestId === singleplateRequestId) {
+            singleplateRun.disabled = false;
         }
     }
 });
 
-document.querySelector('[data-page="multiplate"]').addEventListener("click", () => {
-    loadMultiplateLog();
+document.querySelector('[data-page="singleplate"]').addEventListener("click", () => {
+    loadSingleplateLog();
 });
 
 showPage(phoneLayout.matches ? "upload" : "dashboard");

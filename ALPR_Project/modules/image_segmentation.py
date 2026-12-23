@@ -739,6 +739,145 @@ def segment_individual_characters(
 
     return segmented_characters, aligned_regions
 
+
+def detect_character_regions_tight(
+    binary_image,
+    *,
+    min_height_ratio=0.12,
+    max_height_ratio=0.98,
+    min_aspect_ratio=0.08,
+    max_aspect_ratio=1.1,
+    min_fill_ratio=0.12,
+    max_fill_ratio=0.90
+):
+    """Detect character-like components in a tightly cropped plate image.
+
+    The standard detector rejects components that touch the image border
+    because on a full car photo those are usually the plate frame. A plate
+    crop is cut tight to the plate, so its first and last characters often
+    touch the border. This variant keeps them and widens the height range.
+    """
+    image_height, image_width = binary_image.shape
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+        binary_image, connectivity=8
+    )
+
+    character_regions = []
+    for label in range(1, num_labels):
+        x, y, width, height, area = (int(value) for value in stats[label])
+        if width <= 0 or height <= 0:
+            continue
+        if not min_height_ratio <= height / image_height <= max_height_ratio:
+            continue
+        aspect_ratio = width / height
+        if not min_aspect_ratio <= aspect_ratio <= max_aspect_ratio:
+            continue
+        fill_ratio = area / (width * height)
+        if not min_fill_ratio <= fill_ratio <= max_fill_ratio:
+            continue
+        character_regions.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "area": area,
+            "height_ratio": height / image_height,
+            "aspect_ratio": aspect_ratio,
+            "fill_ratio": fill_ratio
+        })
+
+    character_regions.sort(key=lambda region: region["x"])
+    return character_regions, labels
+
+
+PLATE_LINE_STRATEGIES = ("standard", "relaxed", "tight")
+
+
+def segment_plate_lines(binary_image, strategy="standard"):
+    """Segment every text line of a plate crop in reading order.
+
+    ``segment_individual_characters`` keeps a single best-aligned row of
+    characters. Malaysian plates are also issued in a two-line layout (for
+    example ``BJA`` above ``3881``), so this helper clusters the detected
+    characters into text lines, aligns each line separately and returns the
+    lines top to bottom, each read left to right.
+
+    ``strategy`` selects the component filter: ``"standard"`` and
+    ``"relaxed"`` reuse :func:`detect_character_regions`; ``"tight"`` uses
+    :func:`detect_character_regions_tight`, which keeps glyphs touching the
+    crop border.
+
+    Returns ``(characters, regions)`` like ``segment_individual_characters``.
+    Each region carries a ``"line"`` index (0 = top line).
+    """
+    if strategy not in PLATE_LINE_STRATEGIES:
+        raise ValueError(f"Unknown plate line strategy: {strategy}")
+
+    if strategy == "tight":
+        regions, labels = detect_character_regions_tight(binary_image)
+    else:
+        regions, labels = detect_character_regions(
+            binary_image, return_labels=True, segmentation_mode=strategy
+        )
+
+    if not regions:
+        return [], []
+
+    median_height = float(np.median([region["height"] for region in regions]))
+    lines = []
+
+    for region in sorted(
+        regions, key=lambda item: item["y"] + item["height"] / 2.0
+    ):
+        center_y = region["y"] + region["height"] / 2.0
+        for line in lines:
+            if abs(center_y - line["center_y"]) <= 0.5 * min(
+                median_height, line["height"]
+            ):
+                line["regions"].append(region)
+                line["center_y"] = float(np.mean([
+                    item["y"] + item["height"] / 2.0
+                    for item in line["regions"]
+                ]))
+                break
+        else:
+            lines.append({
+                "center_y": center_y,
+                "height": region["height"],
+                "regions": [region]
+            })
+
+    lines.sort(key=lambda line: line["center_y"])
+
+    characters = []
+    aligned_regions = []
+
+    for line_index, line in enumerate(lines):
+        line_regions = sorted(line["regions"], key=lambda item: item["x"])
+        if len(line_regions) >= 2:
+            aligned = analyze_character_alignment(
+                line_regions, min_characters=2
+            )
+            if aligned:
+                line_regions = aligned
+
+        for region in line_regions:
+            x, y = region["x"], region["y"]
+            width, height = region["width"], region["height"]
+            label_region = labels[y:y + height, x:x + width]
+            characters.append(
+                np.where(label_region == region["label"], 255, 0).astype(
+                    np.uint8
+                )
+            )
+            aligned_region = dict(region)
+            aligned_region["line"] = line_index
+            aligned_regions.append(aligned_region)
+
+    return characters, aligned_regions
+
+
 # ==========================================
 # SEGMENTATION QUALITY SCORING
 # ==========================================

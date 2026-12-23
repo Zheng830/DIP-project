@@ -7,10 +7,15 @@ individual character images produced by the segmentation stage and
 1. normalises every glyph to a standard 32 x 32 canvas,
 2. extracts shape features (HOG, zoning, projections, thumbnail and structural
    features),
-3. classifies the glyph with a k-Nearest Neighbour (k-NN) classifier that was
-   trained on synthetic glyphs rendered from system fonts, and
+3. classifies the glyph with an ensemble of a k-Nearest Neighbour (k-NN)
+   classifier and a ridge-regression classifier trained on synthetic glyphs
+   rendered from system fonts plus real glyphs extracted from the labelled
+   Malaysian plate crop dataset, and
 4. assembles the recognised characters, left to right, into a Malaysian plate
    string such as ``"WEN 5049"``.
+
+``recognize_plate_crop`` reads a single tightly cropped plate image with
+line-aware segmentation, format-constrained decoding and candidate voting.
 
 The classifier alphabet follows the JPJ convention: the letters ``I`` and ``O``
 are not used on Malaysian plates, which removes the classic ``0/O`` and ``1/I``
@@ -29,6 +34,8 @@ The public recognition function ``recognize_characters`` is compatible with the
 ``modules.recognition_search.automatic_recognition_search``.
 """
 
+import csv
+import hashlib
 import itertools
 import os
 import re
@@ -46,14 +53,20 @@ import numpy as np
 # Digits + Malaysian plate letters (letters I and O are not used by JPJ).
 MALAYSIAN_PLATE_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
-# 1-3 prefix letters followed by 1-4 digits, e.g. "A 1234", "WEN 5049".
-MALAYSIAN_PLATE_PATTERN = re.compile(r"^[A-Z]{1,3}\d{1,4}$")
+# 1-3 prefix letters, 1-4 digits and an optional trailing letter for the
+# occasional suffix series, e.g. "A 1234", "WEN 5049", "QM 8288 R".
+MALAYSIAN_PLATE_PATTERN = re.compile(r"^[A-Z]{1,3}\d{1,4}[A-Z]?$")
 
-# Multi-plate filters: drop fragments such as "F 11" and low-confidence reads.
-MULTI_PLATE_MIN_CONFIDENCE = 0.3
-MULTI_PLATE_MIN_LENGTH = 4
+MODEL_VERSION = "malaysian-alpr-hog-zoning-project-knn-ridge-v4"
+REAL_GLYPH_BUILD_VERSION = "real-glyphs-line-aware-v1"
 
-MODEL_VERSION = "malaysian-alpr-hog-zoning-project-knn-v3"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MALAYSIA_PLATE_DATASET_DIR = PROJECT_ROOT / "outputs" / "malaysia_plates"
+REAL_GLYPH_MANIFEST_PATH = MALAYSIA_PLATE_DATASET_DIR / "manifest.csv"
+REAL_GLYPH_VALIDATION_PATH = MALAYSIA_PLATE_DATASET_DIR / "valid_truth.csv"
+REAL_GLYPH_MIN_LENGTH = 3
+REAL_GLYPH_MAX_LENGTH = 8
+REAL_GLYPH_SEGMENTATION_STRATEGIES = ("standard", "relaxed")
 
 PROJECT_FEATURE_DIMENSIONS = 19
 
@@ -61,6 +74,19 @@ try:
     from modules.feature_extraction import extract_character_features as _project_features
 except ModuleNotFoundError:
     from feature_extraction import extract_character_features as _project_features
+
+try:
+    from modules.image_segmentation import (
+        automatic_threshold_selection,
+        convert_to_grayscale,
+        segment_plate_lines,
+    )
+except ModuleNotFoundError:
+    from image_segmentation import (
+        automatic_threshold_selection,
+        convert_to_grayscale,
+        segment_plate_lines,
+    )
 
 
 def _extract_project_features(character_image):
@@ -80,7 +106,23 @@ PROJECTION_BINS = 16
 
 # k-NN and confidence calibration.
 K_NEIGHBOURS = 5
-SOFTMAX_TEMPERATURE = 0.045
+SOFTMAX_TEMPERATURE = 0.3
+
+# The classifier combines the cosine k-NN score with a ridge-regression
+# classifier fitted on the same features. Both score rows are standardised
+# per query before they are added, so the ridge contribution is scale-free.
+RIDGE_LAMBDA = 1.0
+RIDGE_WEIGHT = 0.2
+
+# Plate crop reader: candidate selection and format-constrained decoding.
+CROP_READER_UPSCALE = 3.0
+CROP_READER_THRESHOLD_MODE = "full"
+CROP_READER_SEGMENTATION_STRATEGY = "standard"
+CROP_READER_MIN_CHARACTERS = 3
+CROP_READER_MAX_CHARACTERS = 10
+CROP_READER_CONSTRAINED_MARGIN = 5.0
+CROP_READER_SUPPORT_WEIGHT = 0.02
+CROP_READER_LENGTH_WEIGHT = 0.02
 
 # Fonts used to synthesise the training glyphs. The file names are resolved
 # case-insensitively inside the operating system font directory.
@@ -127,16 +169,15 @@ DATASET_GROUND_TRUTH = {
     "car01.jpg": "JLJ 5807",
     "car02.JPG": "WEN 5049",
     "car03.jpg": "VJU 444",
-    "car04.JPG": "PLL 4357",
-    "car05.JPG": "VBL 1655",
+    "car04.JPG": "PGN 35",
+    "car05.JPG": "PER 2053",
 }
 
-# Every visible plate per image, checked against the photos. car03 is left out
-# until its plate has been read at full resolution.
-DATASET_MULTI_GROUND_TRUTH = {
-    "car02.JPG": ["WEN 5049"],
-    "car04.JPG": ["PGN 35", "PLL 4357"],
-    "car05.JPG": ["VBU 7685", "PER 2053"],
+# Other plates that are visible in the multi-car photos. They are recorded
+# for reference only; the single-plate pipeline reports the primary plate.
+DATASET_OTHER_VISIBLE_PLATES = {
+    "car04.JPG": ["PLL 4357"],
+    "car05.JPG": ["VBU 7685"],
 }
 
 
@@ -678,42 +719,211 @@ def build_glyph_dataset(
 
 
 # ==========================================
+# REAL TRAINING GLYPHS (MALAYSIAN PLATE CROPS)
+# ==========================================
+
+def _read_crop_image(path):
+    """Read an image from a path that may contain non-ASCII characters."""
+    path = Path(path)
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
+    if data.size == 0:
+        return None
+    image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if image is None:
+        image = cv2.imread(str(path))
+    return image
+
+
+def _manifest_signature(manifest_path):
+    """Short content hash so the model cache follows label edits."""
+    try:
+        digest = hashlib.sha256(Path(manifest_path).read_bytes()).hexdigest()
+    except OSError:
+        return "missing"
+    return digest[:16]
+
+
+def build_real_glyph_dataset(
+    manifest_path=REAL_GLYPH_MANIFEST_PATH,
+    *,
+    verbose=False
+):
+    """Extract labelled character images from the real plate crop dataset.
+
+    Every training crop with a non-empty ``plate_text`` label is segmented
+    with the full threshold search and the line-aware segmenter. A
+    segmentation is used only when its character count equals the label
+    length, so each segmented glyph can be paired with the right character of
+    the plate string. This gives the classifier real glyphs with the same
+    blur, font, stroke thickness and thresholding artefacts as production
+    crops.
+
+    Returns ``(features, labels, info)``. When the manifest is missing an
+    empty dataset is returned so the synthetic model can still be used.
+    """
+    manifest_path = Path(manifest_path)
+    empty_features = np.empty((0, 538), dtype=np.float32)
+    empty_labels = np.array([], dtype="<U1")
+    info = {
+        "manifest": str(manifest_path),
+        "usable_crops": 0,
+        "crops_with_glyphs": 0,
+        "glyphs": 0
+    }
+
+    if not manifest_path.exists():
+        return empty_features, empty_labels, info
+
+    alphabet = set(MALAYSIAN_PLATE_ALPHABET)
+    dataset_dir = manifest_path.parent
+    feature_rows = []
+    label_rows = []
+
+    with manifest_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+
+    for row in rows:
+        if str(row.get("split", "")).strip().lower() != "train":
+            continue
+        truth = re.sub(
+            r"[^A-Z0-9]", "", str(row.get("plate_text", "")).upper()
+        )
+        if not (REAL_GLYPH_MIN_LENGTH <= len(truth) <= REAL_GLYPH_MAX_LENGTH):
+            continue
+        if any(character not in alphabet for character in truth):
+            continue
+
+        crop_path = dataset_dir / str(row.get("crop", ""))
+        if not crop_path.is_file():
+            continue
+        image = _read_crop_image(crop_path)
+        if image is None:
+            continue
+
+        info["usable_crops"] += 1
+        grayscale = convert_to_grayscale(image)
+        _, threshold_results = automatic_threshold_selection(
+            grayscale, threshold_mode="full"
+        )
+
+        added = 0
+        for result in threshold_results:
+            for strategy in REAL_GLYPH_SEGMENTATION_STRATEGIES:
+                characters, _ = segment_plate_lines(
+                    result["binary_image"], strategy=strategy
+                )
+                if len(characters) != len(truth):
+                    continue
+                features = [
+                    extract_character_features(character)
+                    for character in characters
+                ]
+                if any(feature is None for feature in features):
+                    continue
+                for feature, character in zip(features, truth):
+                    feature_rows.append(feature)
+                    label_rows.append(character)
+                added += len(truth)
+
+        if added:
+            info["crops_with_glyphs"] += 1
+            if verbose:
+                print(
+                    f"  {crop_path.name}: +{added} glyphs "
+                    f"({truth})"
+                )
+
+    if not feature_rows:
+        return empty_features, empty_labels, info
+
+    features = np.stack(feature_rows).astype(np.float32)
+    labels = np.array(label_rows, dtype="<U1")
+    info["glyphs"] = int(len(labels))
+    return features, labels, info
+
+
+# ==========================================
 # k-NN MODEL TRAINING, CACHING AND PREDICTION
 # ==========================================
 
 _MODEL_RUNTIME = None
 
 
-def _runtime_from_arrays(features, labels):
-    labels = np.asarray(labels).astype(str)
-    label_list = [
-        label for label in MALAYSIAN_PLATE_ALPHABET if np.any(labels == label)
+def _present_labels(labels):
+    return [
+        label for label in MALAYSIAN_PLATE_ALPHABET
+        if np.any(labels == label)
     ]
+
+
+def _fit_ridge_weights(features, labels, label_list):
+    """Fit a one-vs-rest ridge classifier on the glyph feature matrix."""
+    feature_matrix = np.ascontiguousarray(features, dtype=np.float32)
+    design = np.hstack([
+        feature_matrix,
+        np.ones((feature_matrix.shape[0], 1), dtype=np.float32)
+    ])
+    targets = np.zeros(
+        (feature_matrix.shape[0], len(label_list)), dtype=np.float32
+    )
+    column_for = {label: index for index, label in enumerate(label_list)}
+    for row, label in enumerate(labels):
+        targets[row, column_for[str(label)]] = 1.0
+
+    gram = design.T @ design
+    gram.flat[:: gram.shape[0] + 1] += RIDGE_LAMBDA
+    return np.linalg.solve(gram, design.T @ targets).astype(np.float32)
+
+
+def _runtime_from_arrays(features, labels, ridge_weights=None):
+    labels = np.asarray(labels).astype(str)
+    label_list = _present_labels(labels)
     indices = {
         label: np.flatnonzero(labels == label) for label in label_list
     }
+    feature_matrix = np.ascontiguousarray(features, dtype=np.float32)
+    if ridge_weights is None:
+        ridge_weights = _fit_ridge_weights(
+            feature_matrix, labels, label_list
+        )
     return {
-        "features": np.ascontiguousarray(features, dtype=np.float32),
+        "features": feature_matrix,
         "labels": labels,
         "labels_list": label_list,
-        "indices": indices
+        "indices": indices,
+        "ridge_weights": np.ascontiguousarray(
+            ridge_weights, dtype=np.float32
+        )
     }
 
 
 def train_recognition_model(force_retrain=False, verbose=False):
-    """Train (or load from cache) the character k-NN classifier.
+    """Train (or load from cache) the character classifier.
 
-    The training set is generated from the system fonts listed in
-    ``TRAIN_FONT_FILES``. The feature matrix and labels are cached in
+    The training set combines
+
+    * synthetic glyphs rendered from the system fonts listed in
+      ``TRAIN_FONT_FILES``, and
+    * real glyphs extracted from the labelled Malaysian plate crop dataset
+      (``outputs/malaysia_plates/manifest.csv``, training split only).
+
+    The feature matrix, labels, ridge weights and a signature are cached in
     ``recognition_model_cache.npz`` next to this module so that repeated runs
-    and the GUI start-up do not pay the synthesis cost again. The cache is
-    invalidated automatically when the feature version or font list changes.
+    and the GUI start-up do not pay the training cost again. The cache is
+    invalidated automatically when the model version, font list or manifest
+    content changes.
     """
     global _MODEL_RUNTIME
 
     fonts = _training_fonts()
+    manifest_signature = _manifest_signature(REAL_GLYPH_MANIFEST_PATH)
     signature = "::".join([
         MODEL_VERSION,
+        REAL_GLYPH_BUILD_VERSION,
+        manifest_signature,
         ",".join(str(font) for font in fonts)
     ])
 
@@ -722,14 +932,29 @@ def train_recognition_model(force_retrain=False, verbose=False):
             with np.load(MODEL_CACHE_PATH, allow_pickle=False) as cached:
                 cached_signature = str(cached["signature"].item())
                 if cached_signature == signature:
+                    ridge_weights = (
+                        cached["ridge_weights"]
+                        if "ridge_weights" in cached.files else None
+                    )
                     _MODEL_RUNTIME = _runtime_from_arrays(
-                        cached["features"], cached["labels"]
+                        cached["features"], cached["labels"], ridge_weights
+                    )
+                    synthetic_samples = (
+                        int(cached["synthetic_samples"].item())
+                        if "synthetic_samples" in cached.files
+                        else int(cached["features"].shape[0])
+                    )
+                    real_samples = (
+                        int(cached["real_samples"].item())
+                        if "real_samples" in cached.files else 0
                     )
                     return {
                         "features": _MODEL_RUNTIME["features"],
                         "labels": _MODEL_RUNTIME["labels"],
                         "fonts": _font_names(fonts),
                         "samples": int(_MODEL_RUNTIME["features"].shape[0]),
+                        "synthetic_samples": synthetic_samples,
+                        "real_samples": real_samples,
                         "loaded_from_cache": True,
                         "training_time": 0.0
                     }
@@ -744,11 +969,35 @@ def train_recognition_model(force_retrain=False, verbose=False):
             f"x {len(MALAYSIAN_PLATE_ALPHABET)} characters..."
         )
 
-    features, labels = build_glyph_dataset(
+    synthetic_features, synthetic_labels = build_glyph_dataset(
         fonts,
         seed=DEFAULT_TRAIN_SEED,
         augmentations_per_glyph=DEFAULT_AUGMENTATIONS_PER_GLYPH
     )
+    if verbose:
+        print(f"Synthetic glyphs: {len(synthetic_labels)}")
+
+    real_features, real_labels, real_info = build_real_glyph_dataset(
+        verbose=verbose
+    )
+    if verbose:
+        print(
+            f"Real glyphs: {len(real_labels)} from "
+            f"{real_info['crops_with_glyphs']}/{real_info['usable_crops']} "
+            f"labelled plate crops"
+        )
+
+    if len(real_labels):
+        features = np.vstack([
+            synthetic_features, real_features
+        ]).astype(np.float32)
+        labels = np.concatenate([synthetic_labels, real_labels])
+    else:
+        features = synthetic_features
+        labels = synthetic_labels
+
+    label_list = _present_labels(labels)
+    ridge_weights = _fit_ridge_weights(features, labels, label_list)
     training_time = perf_counter() - start_time
 
     try:
@@ -756,19 +1005,24 @@ def train_recognition_model(force_retrain=False, verbose=False):
             MODEL_CACHE_PATH,
             features=features,
             labels=labels,
-            signature=np.array(signature)
+            ridge_weights=ridge_weights,
+            signature=np.array(signature),
+            synthetic_samples=np.array(len(synthetic_labels)),
+            real_samples=np.array(len(real_labels))
         )
     except OSError:
         # A read-only installation is fine; the model still works in memory.
         pass
 
-    _MODEL_RUNTIME = _runtime_from_arrays(features, labels)
+    _MODEL_RUNTIME = _runtime_from_arrays(features, labels, ridge_weights)
 
     return {
         "features": features,
         "labels": labels,
         "fonts": _font_names(fonts),
         "samples": int(features.shape[0]),
+        "synthetic_samples": int(len(synthetic_labels)),
+        "real_samples": int(len(real_labels)),
         "loaded_from_cache": False,
         "training_time": float(training_time)
     }
@@ -781,7 +1035,7 @@ def _get_runtime_model():
     return _MODEL_RUNTIME
 
 
-def _class_scores(feature_matrix, runtime_model=None):
+def _knn_class_scores(feature_matrix, runtime_model=None):
     """Return cosine k-NN class scores for a batch of feature vectors.
 
     For each class the score is the mean cosine similarity to its ``k``
@@ -806,6 +1060,40 @@ def _class_scores(feature_matrix, runtime_model=None):
         scores[:, column] = top_k.mean(axis=1)
 
     return scores
+
+
+def _ridge_class_scores(feature_matrix, runtime_model):
+    queries = np.atleast_2d(np.asarray(feature_matrix, dtype=np.float32))
+    design = np.hstack([
+        queries,
+        np.ones((queries.shape[0], 1), dtype=np.float32)
+    ])
+    return design @ runtime_model["ridge_weights"]
+
+
+def _standardize_score_rows(scores):
+    centered = scores - scores.mean(axis=1, keepdims=True)
+    return centered / (scores.std(axis=1, keepdims=True) + 1e-6)
+
+
+def _class_scores(feature_matrix, runtime_model=None):
+    """Return ensemble class scores for a batch of feature vectors.
+
+    The cosine k-NN score (mean similarity to the ``k`` nearest samples of a
+    class) is standardised per query and combined with the standardised ridge
+    classifier score. ``RIDGE_WEIGHT`` controls the ridge contribution.
+    """
+    runtime_model = runtime_model or _get_runtime_model()
+    queries = np.atleast_2d(np.asarray(feature_matrix, dtype=np.float32))
+    knn_scores = _standardize_score_rows(
+        _knn_class_scores(queries, runtime_model)
+    )
+    if runtime_model.get("ridge_weights") is None:
+        return knn_scores
+    ridge_scores = _standardize_score_rows(
+        _ridge_class_scores(queries, runtime_model)
+    )
+    return knn_scores + RIDGE_WEIGHT * ridge_scores
 
 
 def _softmax_probabilities(scores):
@@ -977,6 +1265,407 @@ def recognize_characters(characters, runtime_model=None):
 
 
 # ==========================================
+# SINGLE PLATE CROP READING
+# ==========================================
+
+def _constrained_plate_decode(probabilities, label_list):
+    """Best character path matching the Malaysian plate layout.
+
+    The dynamic programme allows ``1-3`` prefix letters, ``1-4`` digits and
+    one optional trailing letter. Returns ``(text, log_probability, True)``
+    or ``(None, -inf, False)`` when no valid path fits the character count.
+    """
+    length = int(probabilities.shape[0])
+    if length < 3 or length > 8:
+        return None, float("-inf"), False
+
+    log_probabilities = np.log(np.clip(probabilities, 1e-12, 1.0))
+    letter_indices = [
+        index for index, label in enumerate(label_list)
+        if label.isalpha()
+    ]
+    digit_indices = [
+        index for index, label in enumerate(label_list)
+        if label.isdigit()
+    ]
+    if not letter_indices or not digit_indices:
+        return None, float("-inf"), False
+
+    # State: (phase, count) -> (log probability, text)
+    # phase 0 = prefix letters, 1 = digits, 2 = trailing letter.
+    # The first character must be a letter; only the best first letter can
+    # lead to the best path because future transitions do not depend on it.
+    best_first = max(
+        letter_indices,
+        key=lambda index: log_probabilities[0, index]
+    )
+    states = {
+        (0, 1): (
+            float(log_probabilities[0, best_first]),
+            label_list[best_first]
+        )
+    }
+
+    for position in range(1, length):
+        next_states = {}
+        for (phase, count), (score, text) in states.items():
+            if phase == 0:
+                if count < 3:
+                    for index in letter_indices:
+                        key = (0, count + 1)
+                        value = score + log_probabilities[position, index]
+                        if key not in next_states or value > next_states[key][0]:
+                            next_states[key] = (
+                                value, text + label_list[index]
+                            )
+                for index in digit_indices:
+                    key = (1, 1)
+                    value = score + log_probabilities[position, index]
+                    if key not in next_states or value > next_states[key][0]:
+                        next_states[key] = (value, text + label_list[index])
+            elif phase == 1:
+                if count < 4:
+                    for index in digit_indices:
+                        key = (1, count + 1)
+                        value = score + log_probabilities[position, index]
+                        if key not in next_states or value > next_states[key][0]:
+                            next_states[key] = (
+                                value, text + label_list[index]
+                            )
+                for index in letter_indices:
+                    key = (2, 1)
+                    value = score + log_probabilities[position, index]
+                    if key not in next_states or value > next_states[key][0]:
+                        next_states[key] = (value, text + label_list[index])
+        states = next_states
+        if not states:
+            return None, float("-inf"), False
+
+    best = None
+    for (phase, _count), value in states.items():
+        if phase in (1, 2):
+            if best is None or value[0] > best[0]:
+                best = value
+    if best is None:
+        return None, float("-inf"), False
+    return best[1], float(best[0]), True
+
+
+def _plate_crop_variants(image):
+    """Return the original crop and an upscaled copy for small glyphs."""
+    variants = [("original", image)]
+    if CROP_READER_UPSCALE and CROP_READER_UPSCALE != 1.0:
+        variants.append((
+            "upscaled",
+            cv2.resize(
+                image,
+                None,
+                fx=CROP_READER_UPSCALE,
+                fy=CROP_READER_UPSCALE,
+                interpolation=cv2.INTER_CUBIC
+            )
+        ))
+    return variants
+
+
+def _iter_plate_crop_segmentations(image, runtime_model=None):
+    """Yield count-plausible line-aware segmentations of a plate crop."""
+    for variant_name, variant_image in _plate_crop_variants(image):
+        grayscale = convert_to_grayscale(variant_image)
+        _, threshold_results = automatic_threshold_selection(
+            grayscale, threshold_mode=CROP_READER_THRESHOLD_MODE
+        )
+        for result in threshold_results:
+            characters, regions = segment_plate_lines(
+                result["binary_image"],
+                strategy=CROP_READER_SEGMENTATION_STRATEGY
+            )
+            if not (
+                CROP_READER_MIN_CHARACTERS
+                <= len(characters)
+                <= CROP_READER_MAX_CHARACTERS
+            ):
+                continue
+            features = [
+                extract_character_features(character)
+                for character in characters
+            ]
+            if any(feature is None for feature in features):
+                continue
+            yield {
+                "variant": variant_name,
+                "method": result["method"],
+                "parameters": result["parameters"],
+                "characters": characters,
+                "regions": regions,
+                "features": np.stack(features)
+            }
+
+
+def _score_plate_segmentation(segmentation, runtime_model):
+    """Decode one segmentation with the classifier and layout constraint."""
+    label_list = runtime_model["labels_list"]
+    scores = _class_scores(segmentation["features"], runtime_model)
+    probabilities = _softmax_probabilities(scores)
+    indices = np.argmax(probabilities, axis=1)
+    confidences = probabilities[np.arange(len(indices)), indices]
+
+    unconstrained_prediction = "".join(
+        label_list[int(index)] for index in indices
+    )
+    log_probability = float(
+        np.sum(np.log(np.clip(confidences, 1e-12, 1.0)))
+    )
+    constrained_prediction, constrained_log_probability, constrained_valid = (
+        _constrained_plate_decode(probabilities, label_list)
+    )
+
+    if constrained_valid:
+        margin = log_probability - constrained_log_probability
+        if margin <= CROP_READER_CONSTRAINED_MARGIN:
+            prediction = constrained_prediction
+        else:
+            prediction = unconstrained_prediction
+    else:
+        margin = float("inf")
+        prediction = unconstrained_prediction
+
+    return {
+        "prediction": prediction,
+        "unconstrained_prediction": unconstrained_prediction,
+        "constrained_prediction": constrained_prediction,
+        "constrained_valid": bool(constrained_valid),
+        "constrained_margin": float(margin),
+        "mean_confidence": float(np.mean(confidences)),
+        "sum_log_probability": log_probability,
+        "is_valid_format": bool(validate_malaysian_plate(prediction)),
+        "character_predictions": [
+            {
+                "character": label_list[int(index)],
+                "confidence": round(float(np.clip(confidence, 0.0, 1.0)), 6)
+            }
+            for index, confidence in zip(indices, confidences)
+        ]
+    }
+
+
+def recognize_plate_crop(image, runtime_model=None, include_candidates=False):
+    """Read the plate string from one tightly cropped plate image.
+
+    The crop is thresholded with the full threshold search and segmented with
+    the line-aware segmenter, so both single-line and two-line Malaysian
+    plates are handled. Every count-plausible segmentation is decoded by the
+    ensemble classifier and, when it stays within a log-likelihood margin, by
+    the layout-constrained decoder. Candidate readings are grouped by their
+    plate string; the winning string maximises
+
+    ``(is_valid_format, max_mean_confidence + support_weight * log(support)
+    + length_weight * len(plate))``
+
+    Returns a dictionary with ``plate_number``, ``raw_text``, ``confidence``,
+    per-character predictions and diagnostics.
+    """
+    if image is None:
+        raise ValueError("Invalid input image.")
+    runtime_model = runtime_model or _get_runtime_model()
+
+    groups = {}
+    candidate_details = [] if include_candidates else None
+    candidate_count = 0
+
+    for segmentation in _iter_plate_crop_segmentations(
+        image, runtime_model
+    ):
+        scored = _score_plate_segmentation(segmentation, runtime_model)
+        candidate_count += 1
+        prediction = scored["prediction"]
+
+        group = groups.get(prediction)
+        if group is None:
+            groups[prediction] = {
+                "count": 1,
+                "max_confidence": scored["mean_confidence"],
+                "best": scored,
+                "best_segmentation": segmentation
+            }
+        else:
+            group["count"] += 1
+            if scored["mean_confidence"] > group["max_confidence"]:
+                group["max_confidence"] = scored["mean_confidence"]
+                group["best"] = scored
+                group["best_segmentation"] = segmentation
+
+        if include_candidates:
+            candidate_details.append({
+                "variant": segmentation["variant"],
+                "method": segmentation["method"],
+                "parameters": segmentation["parameters"],
+                "prediction": prediction,
+                "unconstrained_prediction": scored[
+                    "unconstrained_prediction"
+                ],
+                "constrained_prediction": scored[
+                    "constrained_prediction"
+                ],
+                "mean_confidence": round(
+                    scored["mean_confidence"], 6
+                ),
+                "is_valid_format": scored["is_valid_format"]
+            })
+
+    if not groups:
+        return {
+            "plate_number": "",
+            "raw_text": "",
+            "confidence": 0.0,
+            "characters": [],
+            "character_count": 0,
+            "is_valid_format": False,
+            "candidate_count": 0,
+            "support": 0,
+            "mean_confidence": 0.0,
+            "selection_score": 0.0,
+            "segmentation": None,
+            "candidates": candidate_details
+        }
+
+    best_prediction = None
+    best_key = None
+    best_group = None
+    for prediction, group in groups.items():
+        selection_score = (
+            group["max_confidence"]
+            + CROP_READER_SUPPORT_WEIGHT * float(np.log(group["count"]))
+            + CROP_READER_LENGTH_WEIGHT * len(prediction)
+        )
+        key = (
+            bool(validate_malaysian_plate(prediction)),
+            selection_score
+        )
+        if best_key is None or key > best_key:
+            best_key = key
+            best_prediction = prediction
+            best_group = group
+
+    selected = best_group["best"]
+    selected_segmentation = best_group["best_segmentation"]
+    raw_text = re.sub(r"[^A-Z0-9]", "", str(best_prediction).upper())
+    plate_number = format_plate_string(raw_text)
+    is_valid_format = bool(
+        raw_text and validate_malaysian_plate(raw_text)
+    )
+    confidence = float(np.clip(best_group["max_confidence"], 0.0, 1.0))
+
+    return {
+        "plate_number": plate_number,
+        "raw_text": raw_text,
+        "confidence": round(confidence, 6),
+        "characters": selected["character_predictions"],
+        "character_count": len(raw_text),
+        "is_valid_format": is_valid_format,
+        "candidate_count": candidate_count,
+        "support": int(best_group["count"]),
+        "mean_confidence": round(
+            float(selected["mean_confidence"]), 6
+        ),
+        "selection_score": round(float(best_key[1]), 6),
+        "segmentation": {
+            "variant": selected_segmentation["variant"],
+            "method": selected_segmentation["method"],
+            "parameters": selected_segmentation["parameters"],
+            "character_count": len(selected_segmentation["characters"]),
+            "constrained_prediction": selected[
+                "constrained_prediction"
+            ],
+            "constrained_margin": round(
+                float(selected["constrained_margin"]), 6
+            )
+        },
+        "candidates": candidate_details
+    }
+
+
+def evaluate_plate_crop_dataset(
+    csv_path=REAL_GLYPH_VALIDATION_PATH,
+    *,
+    limit=None,
+    verbose=False
+):
+    """Evaluate the crop reader on a labelled plate crop CSV.
+
+    The CSV needs ``crop`` (relative to the CSV directory) and ``plate_text``
+    columns; ``valid_truth.csv`` additionally carries an ``index`` column.
+    """
+    csv_path = Path(csv_path)
+    base_dir = csv_path.parent
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    if limit is not None:
+        rows = rows[: int(limit)]
+
+    predictions = []
+    for row in rows:
+        crop_path = base_dir / str(row.get("crop", ""))
+        truth = str(row.get("plate_text", ""))
+        image = _read_crop_image(crop_path)
+        if image is None:
+            predictions.append({
+                "index": str(row.get("index", "")),
+                "crop": str(row.get("crop", "")),
+                "ground_truth": truth,
+                "prediction": "",
+                "confidence": 0.0,
+                "processing_time": 0.0,
+                "is_valid_format": False,
+                "candidate_count": 0,
+                "characters": [],
+                "error": "Image could not be loaded."
+            })
+            continue
+
+        start_time = perf_counter()
+        result = recognize_plate_crop(image)
+        elapsed = perf_counter() - start_time
+
+        predictions.append({
+            "index": str(row.get("index", "")),
+            "crop": str(row.get("crop", "")),
+            "ground_truth": truth,
+            "prediction": result["plate_number"],
+            "confidence": result["confidence"],
+            "processing_time": round(elapsed, 4),
+            "is_valid_format": result["is_valid_format"],
+            "candidate_count": result["candidate_count"],
+            "characters": result["characters"]
+        })
+
+        if verbose:
+            correct = normalize_plate_string(truth) == (
+                normalize_plate_string(result["plate_number"])
+            )
+            status = "CORRECT" if correct else "WRONG"
+            print(
+                f"  #{row.get('index', ''):>3} truth={truth:<10} "
+                f"pred={result['plate_number']:<10} "
+                f"conf={result['confidence']:.3f} "
+                f"candidates={result['candidate_count']:>2} "
+                f"[{status}] {elapsed:.2f}s"
+            )
+
+    metrics = evaluate_plate_predictions([
+        (row["ground_truth"], row["prediction"]) for row in predictions
+    ])
+    for row, detail in zip(predictions, metrics["details"]):
+        detail["index"] = row["index"]
+        detail["crop"] = row["crop"]
+        detail["confidence"] = row["confidence"]
+        detail["processing_time"] = row["processing_time"]
+    metrics["predictions"] = predictions
+    metrics["source_csv"] = str(csv_path)
+    return metrics
+
+
+# ==========================================
 # END-TO-END PLATE RECOGNITION (SEARCH INTEGRATION)
 # ==========================================
 
@@ -1057,166 +1746,6 @@ def recognize_plate_image(image, threshold_mode="reduced", max_candidates=None):
     return select_best_recognition_result(enriched_candidates())
 
 
-# ==========================================
-# MULTI-PLATE RECOGNITION (ONE RESULT PER CAR)
-# ==========================================
-
-def _candidate_rectangle(candidate):
-    """Axis-aligned (x1, y1, x2, y2) bounds of a candidate's rotated box."""
-    box = np.asarray(candidate["plate_candidate"]["box"], dtype=np.float32)
-    box = box.reshape(-1, 2)
-    x1, y1 = box.min(axis=0)
-    x2, y2 = box.max(axis=0)
-    return float(x1), float(y1), float(x2), float(y2)
-
-
-def _rectangle_iou(first, second):
-    x1 = max(first[0], second[0])
-    y1 = max(first[1], second[1])
-    x2 = min(first[2], second[2])
-    y2 = min(first[3], second[3])
-    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-    if intersection <= 0:
-        return 0.0
-    area_a = (first[2] - first[0]) * (first[3] - first[1])
-    area_b = (second[2] - second[0]) * (second[3] - second[1])
-    return intersection / float(area_a + area_b - intersection)
-
-
-def _same_plate_region(first, second, iou_threshold):
-    """True when two boxes describe the same physical plate.
-
-    Boxes overlap enough (IoU), or one box centre lies inside the other box.
-    Centre containment catches the case where a small fragment box sits inside
-    the full plate box, which plain IoU misses.
-    """
-    if _rectangle_iou(first, second) >= iou_threshold:
-        return True
-
-    def centre(rectangle):
-        return (rectangle[0] + rectangle[2]) / 2.0, (rectangle[1] + rectangle[3]) / 2.0
-
-    def contains(outer, point):
-        return outer[0] <= point[0] <= outer[2] and outer[1] <= point[1] <= outer[3]
-
-    return contains(first, centre(second)) or contains(second, centre(first))
-
-
-def recognize_all_plates(
-    image,
-    threshold_mode="reduced",
-    *,
-    iou_threshold=0.3,
-    max_candidates=None,
-    min_confidence=MULTI_PLATE_MIN_CONFIDENCE,
-    require_valid_format=True
-):
-    """Detect every plate in an image and recognise each one separately.
-
-    All plate candidates are scored, then candidates whose boxes overlap
-    (IoU >= ``iou_threshold``) are merged, because they are different
-    segmentations of the same physical plate. Each group keeps its best
-    candidate, ranked by recognition confidence and then segmentation score.
-
-    Returns a list of dictionaries sorted left to right, one per detected
-    plate, with ``plate_number``, ``confidence``, ``box`` (x1, y1, x2, y2),
-    ``is_valid_format`` and the matching ``candidate`` details.
-    """
-    if image is None:
-        raise ValueError("Invalid input image.")
-
-    generate_character_signature, iter_recognition_candidates, _ = (
-        _search_functions()
-    )
-
-    candidate_stream = iter_recognition_candidates(
-        image, threshold_mode=threshold_mode
-    )
-    if max_candidates is not None:
-        candidate_stream = itertools.islice(
-            candidate_stream, int(max_candidates)
-        )
-
-    recognition_cache = {}
-    groups = []
-
-    for candidate in candidate_stream:
-        if not candidate["characters"]:
-            continue
-
-        signature = generate_character_signature(candidate["characters"])
-        if signature not in recognition_cache:
-            recognition_cache[signature] = recognize_characters(
-                candidate["characters"]
-            )
-        recognition = recognition_cache[signature]
-
-        if not recognition["plate_number"]:
-            continue
-        if require_valid_format and not recognition["is_valid_format"]:
-            continue
-        if len(recognition["raw_text"]) < MULTI_PLATE_MIN_LENGTH:
-            continue
-        if recognition["confidence"] < min_confidence:
-            continue
-
-        rectangle = _candidate_rectangle(candidate)
-        rank = (
-            recognition["confidence"],
-            candidate["segmentation_score"]
-        )
-
-        matched_group = None
-        for group in groups:
-            if _same_plate_region(rectangle, group["rectangle"], iou_threshold):
-                matched_group = group
-                break
-
-        if matched_group is None:
-            groups.append({
-                "rectangle": rectangle,
-                "rank": rank,
-                "candidate": candidate,
-                "recognition": recognition
-            })
-        elif rank > matched_group["rank"]:
-            matched_group.update(
-                rectangle=rectangle,
-                rank=rank,
-                candidate=candidate,
-                recognition=recognition
-            )
-
-    plates = []
-    for group in groups:
-        recognition = group["recognition"]
-        candidate = group["candidate"]
-        plates.append({
-            "plate_number": recognition["plate_number"],
-            "raw_text": recognition["raw_text"],
-            "confidence": recognition["confidence"],
-            "is_valid_format": recognition["is_valid_format"],
-            "box": tuple(round(value, 1) for value in group["rectangle"]),
-            "segmentation_score": candidate["segmentation_score"],
-            "character_count": recognition["character_count"],
-            "enhancement_profile": candidate.get("enhancement_profile"),
-            "threshold_method": candidate.get("threshold_method"),
-            "threshold_parameters": candidate.get("threshold_parameters"),
-            "characters": recognition["characters"]
-        })
-
-    # One car has one plate, so identical texts from separate groups are the
-    # same plate seen through different segmentations. Keep the strongest.
-    unique = {}
-    for plate in plates:
-        key = plate["plate_number"]
-        if key not in unique or plate["confidence"] > unique[key]["confidence"]:
-            unique[key] = plate
-
-    plates = list(unique.values())
-    plates.sort(key=lambda plate: plate["box"][0])
-    return plates
-
 
 def log_plates_csv(image_name, plates, csv_path):
     """Append one CSV row per detected plate (one car per line)."""
@@ -1246,60 +1775,6 @@ def log_plates_csv(image_name, plates, csv_path):
                 plate["confidence"], plate["is_valid_format"],
                 x1, y1, x2, y2
             ])
-
-
-def evaluate_multi_plate_dataset(
-    ground_truth,
-    image_dir=DATASET_DIR,
-    *,
-    threshold_mode="reduced",
-    max_candidates=None,
-    csv_path=None
-):
-    """Score multi-plate output per plate.
-
-    ``ground_truth`` maps image name -> list of plate strings. Each predicted
-    plate is matched to the unused ground-truth plate with the smallest edit
-    distance, so one image with two cars is scored as two plates.
-    """
-    image_dir = Path(image_dir)
-    pairs = []
-    per_image = {}
-
-    for image_name, truths in ground_truth.items():
-        image = cv2.imread(str(image_dir / image_name))
-        if image is None:
-            per_image[image_name] = {"error": "Image could not be loaded."}
-            continue
-
-        plates = recognize_all_plates(
-            image, threshold_mode, max_candidates=max_candidates
-        )
-        if csv_path is not None:
-            log_plates_csv(image_name, plates, csv_path)
-
-        predicted = [plate["plate_number"] for plate in plates]
-        unused = list(predicted)
-        for truth in truths:
-            if unused:
-                best = min(unused, key=lambda text: edit_distance(
-                    _compact_plate_text(truth), _compact_plate_text(text)
-                ))
-                unused.remove(best)
-                pairs.append((truth, best))
-            else:
-                pairs.append((truth, ""))
-        for leftover in unused:
-            pairs.append(("", leftover))
-
-        per_image[image_name] = {
-            "ground_truth": list(truths),
-            "predicted": predicted
-        }
-
-    metrics = evaluate_plate_predictions(pairs)
-    metrics["per_image"] = per_image
-    return metrics
 
 
 # ==========================================
@@ -1810,12 +2285,18 @@ def format_metrics_report(metrics, title="Recognition Performance"):
         lines.append("")
         lines.append("Per-plate results:")
         for row in metrics["details"]:
-            image_name = row.get("image", "")
+            image_name = row.get("image") or row.get("index", "")
             status = "CORRECT" if row["correct"] else "WRONG"
+            confidence = row.get("confidence")
+            confidence_text = (
+                f" conf={confidence:.3f}"
+                if confidence is not None else ""
+            )
             lines.append(
-                f"  {image_name:<12} truth={row['ground_truth']:<10} "
+                f"  {str(image_name):<12} truth={row['ground_truth']:<10} "
                 f"pred={row['prediction']:<10} "
-                f"edit_distance={row['edit_distance']} [{status}]"
+                f"edit_distance={row['edit_distance']}"
+                f"{confidence_text} [{status}]"
             )
 
     lines.append("=" * 60)
@@ -1842,7 +2323,26 @@ def _parse_command_line():
     )
     parser.add_argument(
         "--retrain", action="store_true",
-        help="Rebuild the synthetic training cache before evaluating."
+        help="Rebuild the training cache (synthetic fonts + real plate crops)."
+    )
+    parser.add_argument(
+        "--plate-dataset", action="store_true",
+        help=(
+            "Evaluate the single plate crop reader on the labelled Malaysian "
+            "plate crop validation set."
+        )
+    )
+    parser.add_argument(
+        "--validation-csv", default=str(REAL_GLYPH_VALIDATION_PATH),
+        help="Labelled plate crop CSV used with --plate-dataset."
+    )
+    parser.add_argument(
+        "--limit", type=int, default=None,
+        help="Optional number of crops to evaluate with --plate-dataset."
+    )
+    parser.add_argument(
+        "--crop-image", default=None,
+        help="Recognise one tightly cropped plate image and print the result."
     )
     parser.add_argument(
         "--dataset", action="store_true",
@@ -1862,17 +2362,8 @@ def _parse_command_line():
         help="Recognise a single plate image and print the plate string."
     )
     parser.add_argument(
-        "--multi", action="store_true",
-        help="Detect every plate per image and log each one to a CSV file."
-    )
-    parser.add_argument(
-        "--log", default=str(Path(__file__).resolve().parent.parent
-                             / "outputs" / "plate_log.csv"),
-        help="CSV file for --multi results (appended, one row per plate)."
-    )
-    parser.add_argument(
         "image", nargs="?",
-        help="Optional plate image used with --demo or --multi."
+        help="Optional plate image used with --demo."
     )
     return parser.parse_args()
 
@@ -1884,7 +2375,9 @@ def main():
         force_retrain=options.retrain, verbose=True
     )
     print(
-        f"Glyph classifier: {model_info['samples']} samples, "
+        f"Glyph classifier: {model_info['samples']} samples "
+        f"({model_info.get('synthetic_samples', model_info['samples'])} "
+        f"synthetic + {model_info.get('real_samples', 0)} real), "
         f"{len(model_info['fonts'])} fonts, "
         f"loaded_from_cache={model_info['loaded_from_cache']}, "
         f"training_time={model_info['training_time']:.2f}s"
@@ -1896,6 +2389,17 @@ def main():
         "Character Classification (unseen validation fonts)"
     )
 
+    if options.plate_dataset:
+        crop_metrics = evaluate_plate_crop_dataset(
+            options.validation_csv,
+            limit=options.limit,
+            verbose=True
+        )
+        print_metrics_report(
+            crop_metrics,
+            "Plate Crop Recognition (Malaysian Car Plate Dataset)"
+        )
+
     if options.dataset:
         dataset_metrics = evaluate_recognizer_on_dataset(
             threshold_mode=options.threshold_mode,
@@ -1906,26 +2410,24 @@ def main():
             "End-to-End Plate Recognition (dataset images)"
         )
 
-    if options.multi:
-        multi_metrics = evaluate_multi_plate_dataset(
-            DATASET_MULTI_GROUND_TRUTH,
-            threshold_mode=options.threshold_mode,
-            max_candidates=options.max_candidates,
-            csv_path=options.log
+    if options.crop_image:
+        image = _read_crop_image(options.crop_image)
+        if image is None:
+            raise SystemExit(f"Failed to load image: {options.crop_image}")
+        result = recognize_plate_crop(image)
+        print(f"Crop plate     : {result['plate_number']}")
+        print(f"Raw text       : {result['raw_text']}")
+        print(f"Confidence     : {result['confidence']:.4f}")
+        print(f"Valid format   : {result['is_valid_format']}")
+        print(
+            f"Candidates     : {result['candidate_count']} "
+            f"(support {result['support']})"
         )
-        print("\nMulti-plate results (per plate):")
-        for image_name, info in multi_metrics["per_image"].items():
-            print(f"  {image_name}: truth={info.get('ground_truth')} "
-                  f"predicted={info.get('predicted', info.get('error'))}")
-        print(f"Plate accuracy : {multi_metrics['accuracy']:.4f}")
-        print(f"Precision      : {multi_metrics['precision']:.4f}")
-        print(f"Recall         : {multi_metrics['recall']:.4f}")
-        print(f"Log written to : {options.log}")
 
-    if options.demo or (options.image and not options.multi):
+    if options.demo or options.image:
         if not options.image:
             raise SystemExit("Provide an image path when using --demo.")
-        image = cv2.imread(str(options.image))
+        image = _read_crop_image(options.image)
         if image is None:
             raise SystemExit(f"Failed to load image: {options.image}")
         best = recognize_plate_image(
