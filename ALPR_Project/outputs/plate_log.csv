@@ -1,2 +1,0 @@
-timestamp,image,plate_index,plate_number,confidence,valid_format,box_x1,box_y1,box_x2,box_y2
-2026-12-23T11:32:41,car02.JPG,1,J 49,0.868607,True,1677.0,1730.0,2067.0,1937.0
